@@ -6,7 +6,7 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { eq, sql } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
-import { db } from './src/db/index.ts';
+import { db, pool } from './src/db/index.ts';
 import { channels } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import { appCache } from './src/lib/cache.ts';
@@ -233,8 +233,10 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
       }
     });
   } else {
-    const distDir = path.resolve(import.meta.dirname, 'dist');
-    if (fs.existsSync(distDir)) {
+    const distDir = fs.existsSync(path.join(import.meta.dirname, 'index.html'))
+      ? import.meta.dirname
+      : path.resolve(import.meta.dirname, 'dist');
+    if (fs.existsSync(path.join(distDir, 'index.html'))) {
       app.use(express.static(distDir, { maxAge: '1d', index: false }));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
@@ -246,14 +248,19 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
     }
   }
 
-  const port = Number(process.env['PORT'] || 3000);
+  const rawPort = Number(process.env['PORT']);
+  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
   server.listen(port, '0.0.0.0', () => {
     console.log(`CSPORTS server listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`);
+    void ensureSeeded().catch((err) => {
+      console.error('Deferred schema/seed initialization warning:', err);
+    });
   });
 
   const shutdown = () => {
     stopWsHeartbeat();
     appCache.close().catch(() => {});
+    pool.end().catch(() => {});
     if (closeVite) {
       closeVite().catch(() => {});
     }

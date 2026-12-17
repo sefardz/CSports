@@ -2,9 +2,12 @@ node_modules/
 build/
 dist/
 coverage/
+.cache/
 .DS_Store
 *.log
-.env*
+npm-debug.log*
+.env
+.env.*
 !.env.example
 playwright-report/
 test-results/

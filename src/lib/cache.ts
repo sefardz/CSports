@@ -51,7 +51,8 @@ class HybridCache {
           lazyConnect: true,
           maxRetriesPerRequest: 1,
           enableOfflineQueue: false,
-          connectTimeout: 2000,
+          connectTimeout: 3000,
+          retryStrategy: (times) => (times > 5 ? null : Math.min(times * 500, 3000)),
         });
         this.redis.on('ready', () => {
           this.redisReady = true;

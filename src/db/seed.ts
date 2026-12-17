@@ -1,4 +1,5 @@
 import { count } from 'drizzle-orm';
+import { ensureSchema } from './ensure-schema.ts';
 import { db } from './index.ts';
 import {
   advertisements,
@@ -182,6 +183,7 @@ export async function ensureSeeded(): Promise<void> {
 
   seedPromise = (async () => {
     try {
+      await ensureSchema();
       const [{ value: catCount }] = await db.select({ value: count() }).from(categories);
       if (catCount > 0) return;
 
