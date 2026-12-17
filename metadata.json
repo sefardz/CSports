@@ -1,0 +1,8 @@
+{
+  "name": "CSPORTS",
+  "description": "CSPORTS is a multilingual Arabic and English live sports streaming platform featuring authorized live channels, match replays, highlights, adaptive HLS and MPEG-DASH playback, and full administrative analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
