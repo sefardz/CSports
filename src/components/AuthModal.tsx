@@ -80,14 +80,18 @@ export function AuthModal({
       const res = await apiFetch<{
         token: string;
         user: UserProfile;
-        verificationPreviewCode: string;
+        verificationPreviewCode?: string;
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ fullName, email, password, country, preferredLang: lang }),
       });
       setMemorySessionToken(res.token);
       await refreshMe();
-      setNotice(`${t.auth.verificationNotice} ${res.verificationPreviewCode}`);
+      setNotice(
+        res.verificationPreviewCode
+          ? `${t.auth.verificationNotice} ${res.verificationPreviewCode}`
+          : t.auth.verificationNotice,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
@@ -101,15 +105,19 @@ export function AuthModal({
     setNotice('');
     setBusy(true);
     try {
-      const res = await apiFetch<{ sent: boolean; previewOtp: string }>('/api/auth/phone/request', {
+      const res = await apiFetch<{ sent: boolean; previewOtp?: string }>('/api/auth/phone/request', {
         method: 'POST',
         body: JSON.stringify({ phone }),
       });
       setOtpSent(true);
       setNotice(
-        lang === 'ar'
-          ? `رمز التحقق المرسل لهاتفك: ${res.previewOtp}`
-          : `Verification code sent to phone: ${res.previewOtp}`,
+        res.previewOtp
+          ? lang === 'ar'
+            ? `رمز التحقق المرسل لهاتفك: ${res.previewOtp}`
+            : `Verification code sent to phone: ${res.previewOtp}`
+          : lang === 'ar'
+            ? 'تم إرسال رمز التحقق إلى هاتفك.'
+            : 'Verification code sent to your phone.',
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send OTP');

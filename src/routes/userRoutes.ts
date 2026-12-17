@@ -18,9 +18,7 @@ import { toSafeUser } from './authRoutes.ts';
 
 export const userRouter = Router();
 
-userRouter.use(requireAuth);
-
-userRouter.get('/profile', async (req: AuthRequest, res) => {
+userRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = req.authUser!;
     const [{ favCount }] = await db
@@ -52,7 +50,7 @@ const profilePatchSchema = z.object({
   avatarUrl: z.string().max(400).nullable().optional(),
 });
 
-userRouter.patch('/profile', async (req: AuthRequest, res) => {
+userRouter.patch('/profile', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = profilePatchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -107,7 +105,7 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
-userRouter.post('/profile/password', async (req: AuthRequest, res) => {
+userRouter.post('/profile/password', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = changePasswordSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -150,7 +148,7 @@ userRouter.post('/profile/password', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.get('/profile/devices', async (req: AuthRequest, res) => {
+userRouter.get('/profile/devices', requireAuth, async (req: AuthRequest, res) => {
   try {
     const rows = await db
       .select({
@@ -177,7 +175,7 @@ userRouter.get('/profile/devices', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.delete('/profile/devices/:id', async (req: AuthRequest, res) => {
+userRouter.delete('/profile/devices/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) {
@@ -197,7 +195,7 @@ userRouter.delete('/profile/devices/:id', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.post('/profile/request-deletion', async (req: AuthRequest, res) => {
+userRouter.post('/profile/request-deletion', requireAuth, async (req: AuthRequest, res) => {
   try {
     const [updated] = await db
       .update(users)
@@ -213,7 +211,7 @@ userRouter.post('/profile/request-deletion', async (req: AuthRequest, res) => {
 });
 
 // Favorites
-userRouter.get('/favorites', async (req: AuthRequest, res) => {
+userRouter.get('/favorites', requireAuth, async (req: AuthRequest, res) => {
   try {
     const rows = await db
       .select({
@@ -247,7 +245,7 @@ userRouter.get('/favorites', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.post('/favorites/:channelId', async (req: AuthRequest, res) => {
+userRouter.post('/favorites/:channelId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const channelId = Number(req.params.channelId);
     if (!Number.isInteger(channelId)) {
@@ -267,7 +265,7 @@ userRouter.post('/favorites/:channelId', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.delete('/favorites/:channelId', async (req: AuthRequest, res) => {
+userRouter.delete('/favorites/:channelId', requireAuth, async (req: AuthRequest, res) => {
   try {
     const channelId = Number(req.params.channelId);
     if (!Number.isInteger(channelId)) {
@@ -287,7 +285,7 @@ userRouter.delete('/favorites/:channelId', async (req: AuthRequest, res) => {
 });
 
 // Viewing History (30-day retention & Continue Watching)
-userRouter.get('/history', async (req: AuthRequest, res) => {
+userRouter.get('/history', requireAuth, async (req: AuthRequest, res) => {
   try {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     await db
@@ -335,7 +333,7 @@ const historyPostSchema = z.object({
   durationSeconds: z.number().int().min(0).default(0),
 });
 
-userRouter.post('/history', async (req: AuthRequest, res) => {
+userRouter.post('/history', requireAuth, async (req: AuthRequest, res) => {
   try {
     const parsed = historyPostSchema.safeParse(req.body);
     if (!parsed.success || (!parsed.data.channelId && !parsed.data.contentId)) {
@@ -376,7 +374,7 @@ userRouter.post('/history', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.delete('/history', async (req: AuthRequest, res) => {
+userRouter.delete('/history', requireAuth, async (req: AuthRequest, res) => {
   try {
     await db.delete(viewingHistory).where(eq(viewingHistory.userId, req.authUser!.id));
     res.json({ ok: true });
@@ -387,7 +385,7 @@ userRouter.delete('/history', async (req: AuthRequest, res) => {
 });
 
 // Notifications
-userRouter.get('/notifications', async (req: AuthRequest, res) => {
+userRouter.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
   try {
     const rows = await db
       .select()
@@ -403,7 +401,7 @@ userRouter.get('/notifications', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.patch('/notifications/:id/read', async (req: AuthRequest, res) => {
+userRouter.patch('/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) {
@@ -423,7 +421,7 @@ userRouter.patch('/notifications/:id/read', async (req: AuthRequest, res) => {
   }
 });
 
-userRouter.post('/notifications/read-all', async (req: AuthRequest, res) => {
+userRouter.post('/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
   try {
     await db
       .update(notifications)

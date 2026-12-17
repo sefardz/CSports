@@ -56,12 +56,13 @@ export function CatalogPage({ mode, categorySlug, onNavigate }: CatalogPageProps
             limit: '12',
             offset: String(offsetVal),
           });
-          const res = await apiFetch<{ items: ContentItem[]; total: number; hasMore: boolean }>(
+          const res = await apiFetch<{ items?: ContentItem[]; total?: number; hasMore?: boolean }>(
             `/api/content?${params.toString()}`,
           );
-          setContentItems((prev) => (append ? [...prev, ...res.items] : res.items));
-          setTotal(res.total);
-          setHasMore(res.hasMore);
+          const nextItems = Array.isArray(res?.items) ? res.items : [];
+          setContentItems((prev) => (append ? [...prev, ...nextItems] : nextItems));
+          setTotal(Number(res?.total) || 0);
+          setHasMore(Boolean(res?.hasMore));
         } else {
           const params = new URLSearchParams({
             q: query,
@@ -73,18 +74,19 @@ export function CatalogPage({ mode, categorySlug, onNavigate }: CatalogPageProps
             limit: '12',
             offset: String(offsetVal),
           });
-          const res = await apiFetch<{ channels: ChannelItem[]; total: number; hasMore: boolean }>(
+          const res = await apiFetch<{ channels?: ChannelItem[]; total?: number; hasMore?: boolean }>(
             `/api/channels?${params.toString()}`,
           );
-          setChannels((prev) => (append ? [...prev, ...res.channels] : res.channels));
-          setTotal(res.total);
-          setHasMore(res.hasMore);
+          const nextChannels = Array.isArray(res?.channels) ? res.channels : [];
+          setChannels((prev) => (append ? [...prev, ...nextChannels] : nextChannels));
+          setTotal(Number(res?.total) || 0);
+          setHasMore(Boolean(res?.hasMore));
 
-          if (!append && res.channels.length === 0) {
-            const fallback = await apiFetch<{ channels: ChannelItem[] }>(
+          if (!append && nextChannels.length === 0) {
+            const fallback = await apiFetch<{ channels?: ChannelItem[] }>(
               '/api/channels?sort=most_watched&limit=4',
             );
-            setSuggested(fallback.channels);
+            setSuggested(Array.isArray(fallback?.channels) ? fallback.channels : []);
           }
         }
       } catch {

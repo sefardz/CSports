@@ -18,7 +18,7 @@ import {
   viewingHistory,
 } from '../db/schema.ts';
 import { appCache } from '../lib/cache.ts';
-import { isValidStreamUrl, sanitizePlainText } from '../lib/security.ts';
+import { isSafeExternalUrl, isSafeUiUrl, isValidStreamUrl, sanitizePlainText } from '../lib/security.ts';
 import { broadcastWsEvent } from '../lib/ws-hub.ts';
 import { type AuthRequest, requireAdmin, requireAuth } from '../middleware/auth.ts';
 import { toSafeUser } from './authRoutes.ts';
@@ -472,8 +472,13 @@ const channelCreateSchema = z.object({
 adminRouter.post('/channels', async (req: AuthRequest, res) => {
   try {
     const parsed = channelCreateSchema.safeParse(req.body);
-    if (!parsed.success || !isValidStreamUrl(parsed.data.streamUrl)) {
-      res.status(400).json({ error: 'Invalid channel configuration or stream URL' });
+    if (
+      !parsed.success ||
+      !isValidStreamUrl(parsed.data.streamUrl) ||
+      !isSafeUiUrl(parsed.data.logoUrl) ||
+      !isSafeUiUrl(parsed.data.thumbnailUrl)
+    ) {
+      res.status(400).json({ error: 'Invalid channel configuration, artwork URL, or stream URL' });
       return;
     }
 
@@ -488,7 +493,7 @@ adminRouter.post('/channels', async (req: AuthRequest, res) => {
       })
       .returning();
 
-    appCache.invalidatePrefix('categories:');
+    await appCache.invalidatePrefixAsync('categories:');
     await logAdminAction(req.authUser!.id, 'CREATE_CHANNEL', 'channel', created.id, `Created ${created.nameEn}`);
     broadcastWsEvent({ type: 'channel:updated', data: { channelId: created.id, action: 'created' } });
 
@@ -515,6 +520,10 @@ adminRouter.patch('/channels/:id', async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Invalid stream URL protocol' });
       return;
     }
+    if ((parsed.data.logoUrl && !isSafeUiUrl(parsed.data.logoUrl)) || (parsed.data.thumbnailUrl && !isSafeUiUrl(parsed.data.thumbnailUrl))) {
+      res.status(400).json({ error: 'Invalid channel artwork URL' });
+      return;
+    }
 
     const [updated] = await db
       .update(channels)
@@ -527,7 +536,7 @@ adminRouter.patch('/channels/:id', async (req: AuthRequest, res) => {
       return;
     }
 
-    appCache.invalidatePrefix('categories:');
+    await appCache.invalidatePrefixAsync('categories:');
     await logAdminAction(req.authUser!.id, 'UPDATE_CHANNEL', 'channel', id, `Updated ${updated.nameEn}`);
     broadcastWsEvent({ type: 'channel:updated', data: { channelId: id, isLive: updated.isLive, isActive: updated.isActive } });
 
@@ -552,7 +561,7 @@ adminRouter.delete('/channels/:id', async (req: AuthRequest, res) => {
       return;
     }
 
-    appCache.invalidatePrefix('categories:');
+    await appCache.invalidatePrefixAsync('categories:');
     await logAdminAction(req.authUser!.id, 'DELETE_CHANNEL', 'channel', id, `Deleted ${deleted.nameEn}`);
     broadcastWsEvent({ type: 'channel:updated', data: { channelId: id, action: 'deleted' } });
 
@@ -565,20 +574,28 @@ adminRouter.delete('/channels/:id', async (req: AuthRequest, res) => {
 
 adminRouter.post('/channels/import-licensed', async (req: AuthRequest, res) => {
   try {
-    const endpoint = String(req.body?.endpoint || process.env['LICENSED_SPORTS_API_URL'] || '').trim();
+    const envEndpoint = (process.env['LICENSED_SPORTS_API_URL'] || '').trim();
+    const endpoint = String(req.body?.endpoint || envEndpoint).trim();
     const cats = await db.select().from(categories).limit(1);
     if (cats.length === 0) {
       res.status(400).json({ error: 'Categories must exist before importing channels' });
       return;
     }
 
+    if (endpoint && !endpoint.includes('example') && !isSafeExternalUrl(endpoint, true)) {
+      res.status(400).json({ error: 'Licensed feed endpoint must be a valid public HTTPS URL' });
+      return;
+    }
+
     // Check if an external licensed JSON endpoint was provided and reachable, otherwise record sync check
     let importedCount = 0;
-    if (endpoint && endpoint.startsWith('https://') && !endpoint.includes('example')) {
+    if (endpoint && !endpoint.includes('example') && isSafeExternalUrl(endpoint, true)) {
+      const sendApiKey = Boolean(process.env['LICENSED_SPORTS_API_KEY']) && endpoint === envEndpoint;
       const apiResp = await fetch(endpoint, {
-        headers: process.env['LICENSED_SPORTS_API_KEY']
+        headers: sendApiKey
           ? { Authorization: `Bearer ${process.env['LICENSED_SPORTS_API_KEY']}` }
           : {},
+        redirect: 'error',
       });
       if (!apiResp.ok) {
         res.status(502).json({ error: `Licensed feed API returned status ${apiResp.status}` });
@@ -588,22 +605,28 @@ adminRouter.post('/channels/import-licensed', async (req: AuthRequest, res) => {
       if (Array.isArray(data.channels)) {
         for (const item of data.channels.slice(0, 10)) {
           if (typeof item.slug === 'string' && typeof item.streamUrl === 'string' && isValidStreamUrl(item.streamUrl)) {
+            const safeLogo =
+              typeof item.logoUrl === 'string' && isSafeUiUrl(item.logoUrl) ? item.logoUrl : cats[0].imageUrl;
+            const safeThumb =
+              typeof item.thumbnailUrl === 'string' && isSafeUiUrl(item.thumbnailUrl)
+                ? item.thumbnailUrl
+                : cats[0].imageUrl;
             await db
               .insert(channels)
               .values({
-                slug: item.slug.slice(0, 80),
-                nameEn: String(item.nameEn || item.slug),
-                nameAr: String(item.nameAr || item.nameEn || item.slug),
-                descriptionEn: String(item.descriptionEn || 'Licensed partner broadcast feed.'),
-                descriptionAr: String(item.descriptionAr || 'بث شريك مرخص.'),
-                logoUrl: String(item.logoUrl || cats[0].imageUrl),
-                thumbnailUrl: String(item.thumbnailUrl || cats[0].imageUrl),
+                slug: item.slug.slice(0, 80).replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
+                nameEn: sanitizePlainText(String(item.nameEn || item.slug)),
+                nameAr: sanitizePlainText(String(item.nameAr || item.nameEn || item.slug)),
+                descriptionEn: sanitizePlainText(String(item.descriptionEn || 'Licensed partner broadcast feed.')),
+                descriptionAr: sanitizePlainText(String(item.descriptionAr || 'بث شريك مرخص.')),
+                logoUrl: safeLogo,
+                thumbnailUrl: safeThumb,
                 categoryId: cats[0].id,
-                country: String(item.country || 'AE'),
+                country: sanitizePlainText(String(item.country || 'AE')).slice(0, 10),
                 language: 'ar',
                 streamUrl: item.streamUrl,
                 streamFormat: item.streamFormat === 'dash' ? 'dash' : 'hls',
-                qualityLabel: String(item.qualityLabel || '1080p HD'),
+                qualityLabel: sanitizePlainText(String(item.qualityLabel || '1080p HD')).slice(0, 20),
                 sourceProvider: 'Licensed Partner API',
               })
               .onConflictDoNothing();
@@ -613,6 +636,7 @@ adminRouter.post('/channels/import-licensed', async (req: AuthRequest, res) => {
       }
     }
 
+    await appCache.invalidatePrefixAsync('categories:');
     await logAdminAction(
       req.authUser!.id,
       'SYNC_LICENSED_API',
@@ -668,12 +692,25 @@ const contentSchema = z.object({
 adminRouter.post('/content', async (req: AuthRequest, res) => {
   try {
     const parsed = contentSchema.safeParse(req.body);
-    if (!parsed.success || !isValidStreamUrl(parsed.data.streamUrl)) {
-      res.status(400).json({ error: 'Invalid content payload or stream URL' });
+    if (
+      !parsed.success ||
+      !isValidStreamUrl(parsed.data.streamUrl) ||
+      !isSafeUiUrl(parsed.data.thumbnailUrl)
+    ) {
+      res.status(400).json({ error: 'Invalid content payload, thumbnail URL, or stream URL' });
       return;
     }
 
-    const [created] = await db.insert(mediaContent).values(parsed.data).returning();
+    const [created] = await db
+      .insert(mediaContent)
+      .values({
+        ...parsed.data,
+        titleEn: sanitizePlainText(parsed.data.titleEn),
+        titleAr: sanitizePlainText(parsed.data.titleAr),
+        descriptionEn: sanitizePlainText(parsed.data.descriptionEn),
+        descriptionAr: sanitizePlainText(parsed.data.descriptionAr),
+      })
+      .returning();
     await logAdminAction(req.authUser!.id, 'CREATE_CONTENT', 'content', created.id, `Created ${created.titleEn}`);
     res.status(201).json({ item: created });
   } catch (error) {
@@ -688,6 +725,14 @@ adminRouter.patch('/content/:id', async (req: AuthRequest, res) => {
     const parsed = contentSchema.partial().safeParse(req.body);
     if (!Number.isInteger(id) || !parsed.success) {
       res.status(400).json({ error: 'Invalid content update' });
+      return;
+    }
+    if (parsed.data.streamUrl && !isValidStreamUrl(parsed.data.streamUrl)) {
+      res.status(400).json({ error: 'Invalid stream URL protocol' });
+      return;
+    }
+    if (parsed.data.thumbnailUrl && !isSafeUiUrl(parsed.data.thumbnailUrl)) {
+      res.status(400).json({ error: 'Invalid thumbnail URL' });
       return;
     }
 
@@ -831,12 +876,20 @@ const adSchema = z.object({
 adminRouter.post('/ads', async (req: AuthRequest, res) => {
   try {
     const parsed = adSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid advertisement data' });
+    if (!parsed.success || !isSafeUiUrl(parsed.data.imageUrl) || !isSafeUiUrl(parsed.data.targetUrl)) {
+      res.status(400).json({ error: 'Invalid advertisement data or target URL' });
       return;
     }
 
-    const [created] = await db.insert(advertisements).values(parsed.data).returning();
+    const [created] = await db
+      .insert(advertisements)
+      .values({
+        ...parsed.data,
+        titleEn: sanitizePlainText(parsed.data.titleEn),
+        titleAr: sanitizePlainText(parsed.data.titleAr),
+        providerName: sanitizePlainText(parsed.data.providerName),
+      })
+      .returning();
     await logAdminAction(req.authUser!.id, 'CREATE_AD', 'advertisement', created.id, `Created ad ${created.titleEn}`);
     res.status(201).json({ ad: created });
   } catch (error) {
@@ -851,6 +904,10 @@ adminRouter.patch('/ads/:id', async (req: AuthRequest, res) => {
     const parsed = adSchema.partial().safeParse(req.body);
     if (!Number.isInteger(id) || !parsed.success) {
       res.status(400).json({ error: 'Invalid ad update' });
+      return;
+    }
+    if ((parsed.data.imageUrl && !isSafeUiUrl(parsed.data.imageUrl)) || (parsed.data.targetUrl && !isSafeUiUrl(parsed.data.targetUrl))) {
+      res.status(400).json({ error: 'Invalid advertisement URL protocol' });
       return;
     }
 

@@ -52,8 +52,13 @@ export function ShakaVideoPlayer({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playerRef = useRef<shaka.Player | null>(null);
+  const playerCleanupRef = useRef<(() => void) | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
   const reconnectCountRef = useRef(0);
+  const mountedRef = useRef(true);
+  const volumeRef = useRef(0.9);
+  const streamUnavailableMsgRef = useRef(t.player.streamUnavailable);
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -69,6 +74,14 @@ export function ShakaVideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
 
+  useEffect(() => {
+    streamUnavailableMsgRef.current = t.player.streamUnavailable;
+  }, [t.player.streamUnavailable]);
+
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+
   const showControlsTemporarily = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
@@ -80,24 +93,41 @@ export function ShakaVideoPlayer({
     }, 3200);
   }, [playing]);
 
+  const destroyCurrentPlayer = useCallback(async () => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (playerCleanupRef.current) {
+      playerCleanupRef.current();
+      playerCleanupRef.current = null;
+    }
+    if (playerRef.current) {
+      const prevPlayer = playerRef.current;
+      playerRef.current = null;
+      await prevPlayer.destroy().catch(() => {});
+    }
+  }, []);
+
   const loadStream = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || !streamUrl) return;
+    if (!video || !streamUrl || !mountedRef.current) return;
 
     setErrorMsg(null);
     setBuffering(true);
 
     try {
       shaka.polyfill.installAll();
-
-      if (playerRef.current) {
-        await playerRef.current.destroy();
-        playerRef.current = null;
-      }
+      await destroyCurrentPlayer();
+      if (!mountedRef.current) return;
 
       if (shaka.Player.isBrowserSupported()) {
         const player = new shaka.Player();
         await player.attach(video);
+        if (!mountedRef.current) {
+          await player.destroy().catch(() => {});
+          return;
+        }
         playerRef.current = player;
 
         player.configure({
@@ -121,30 +151,46 @@ export function ShakaVideoPlayer({
           });
         }
 
-        player.addEventListener('buffering', (ev: Event) => {
+        const onBuffering = (ev: Event) => {
+          if (!mountedRef.current) return;
           const bufEv = ev as unknown as { buffering: boolean };
           setBuffering(Boolean(bufEv.buffering));
-        });
+        };
 
-        player.addEventListener('error', () => {
+        const onPlayerError = () => {
+          if (!mountedRef.current) return;
           if (reconnectCountRef.current < 2) {
             reconnectCountRef.current += 1;
-            window.setTimeout(() => {
-              loadStream();
+            if (reconnectTimerRef.current !== null) {
+              window.clearTimeout(reconnectTimerRef.current);
+            }
+            reconnectTimerRef.current = window.setTimeout(() => {
+              reconnectTimerRef.current = null;
+              if (mountedRef.current) {
+                loadStream();
+              }
             }, 2000 * reconnectCountRef.current);
           } else {
-            setErrorMsg(t.player.streamUnavailable);
+            setErrorMsg(streamUnavailableMsgRef.current);
             setBuffering(false);
           }
-        });
+        };
+
+        player.addEventListener('buffering', onBuffering);
+        player.addEventListener('error', onPlayerError);
+        playerCleanupRef.current = () => {
+          player.removeEventListener('buffering', onBuffering);
+          player.removeEventListener('error', onPlayerError);
+        };
 
         await player.load(streamUrl);
+        if (!mountedRef.current) return;
         reconnectCountRef.current = 0;
 
         // Gather unique height variants
         const tracks = player.getVariantTracks();
         const uniqueByHeight = new Map<number, VariantOption>();
-        for (const tr of tracks) {
+        for (const tr of Array.isArray(tracks) ? tracks : []) {
           const h = tr.height || 0;
           if (h > 0 && !uniqueByHeight.has(h)) {
             uniqueByHeight.set(h, {
@@ -161,49 +207,57 @@ export function ShakaVideoPlayer({
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = streamUrl;
       } else {
-        setErrorMsg(t.player.streamUnavailable);
+        setErrorMsg(streamUnavailableMsgRef.current);
         setBuffering(false);
         return;
       }
 
+      if (!mountedRef.current) return;
       if (!isLive && initialTimeSeconds > 5 && video.duration > initialTimeSeconds) {
         video.currentTime = initialTimeSeconds;
       }
 
-      video.volume = volume;
+      video.volume = volumeRef.current;
       try {
         await video.play();
+        if (!mountedRef.current) return;
         setPlaying(true);
         setAutoplayMutedNotice(false);
       } catch {
         // Respect browser autoplay policy: retry muted
         video.muted = true;
+        if (!mountedRef.current) return;
         setMuted(true);
         try {
           await video.play();
+          if (!mountedRef.current) return;
           setPlaying(true);
           setAutoplayMutedNotice(true);
         } catch {
-          setPlaying(false);
+          if (mountedRef.current) setPlaying(false);
         }
       }
-      setBuffering(false);
+      if (mountedRef.current) setBuffering(false);
     } catch {
-      setErrorMsg(t.player.streamUnavailable);
-      setBuffering(false);
+      if (mountedRef.current) {
+        setErrorMsg(streamUnavailableMsgRef.current);
+        setBuffering(false);
+      }
     }
-  }, [drmLicenseUrl, drmType, initialTimeSeconds, isLive, streamUrl, t.player.streamUnavailable, volume]);
+  }, [destroyCurrentPlayer, drmLicenseUrl, drmType, initialTimeSeconds, isLive, streamUrl]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadStream();
     return () => {
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-      if (playerRef.current) {
-        playerRef.current.destroy().catch(() => {});
-        playerRef.current = null;
+      mountedRef.current = false;
+      if (hideTimerRef.current) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
       }
+      destroyCurrentPlayer();
     };
-  }, [loadStream]);
+  }, [destroyCurrentPlayer, loadStream]);
 
   // Periodic progress reporting
   useEffect(() => {
@@ -431,7 +485,7 @@ export function ShakaVideoPlayer({
             {isLive && (
               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-bold">
                 <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                LIVE · {streamFormat.toUpperCase()}
+                LIVE · {(streamFormat || 'hls').toUpperCase()}
               </span>
             )}
           </div>

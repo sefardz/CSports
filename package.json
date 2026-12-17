@@ -4,15 +4,19 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "NODE_ENV=development tsx server.ts",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" server.ts tests/e2e/csports.spec.ts",
+    "test:e2e": "playwright test",
+    "test:e2e:report": "playwright show-report"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
@@ -24,8 +28,10 @@
     "express-rate-limit": "^8.7.6",
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
+    "ioredis": "^6.2.0",
     "lucide-react": "^0.546.0",
     "pg": "^8.23.1",
+    "prettier": "^3.10.3",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "shaka-player": "^5.3.8",

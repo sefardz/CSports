@@ -247,31 +247,31 @@ export function AdminPage({ onNavigate }: { onNavigate: (hash: string) => void }
         const res = await apiFetch<AnalyticsData>(`/api/admin/analytics?range=${analyticsRange}`);
         setAnalytics(res);
       } else if (tab === 'channels') {
-        const res = await apiFetch<{ channels: AdminChannelRow[] }>('/api/admin/channels');
-        setChannelsList(res.channels);
+        const res = await apiFetch<{ channels?: AdminChannelRow[] }>('/api/admin/channels');
+        setChannelsList(Array.isArray(res?.channels) ? res.channels : []);
       } else if (tab === 'content') {
-        const res = await apiFetch<{ items: typeof contentList }>('/api/admin/content');
-        setContentList(res.items);
+        const res = await apiFetch<{ items?: typeof contentList }>('/api/admin/content');
+        setContentList(Array.isArray(res?.items) ? res.items : []);
       } else if (tab === 'users') {
-        const res = await apiFetch<{ users: typeof usersList }>(
+        const res = await apiFetch<{ users?: typeof usersList }>(
           `/api/admin/users?q=${encodeURIComponent(userSearch)}`,
         );
-        setUsersList(res.users);
+        setUsersList(Array.isArray(res?.users) ? res.users : []);
       } else if (tab === 'comments') {
-        const res = await apiFetch<{ comments: typeof commentsList }>('/api/admin/comments');
-        setCommentsList(res.comments);
+        const res = await apiFetch<{ comments?: typeof commentsList }>('/api/admin/comments');
+        setCommentsList(Array.isArray(res?.comments) ? res.comments : []);
       } else if (tab === 'ads') {
-        const res = await apiFetch<{ ads: typeof adsList; adsEnabled: boolean }>('/api/admin/ads');
-        setAdsList(res.ads);
-        setAdsEnabled(res.adsEnabled);
+        const res = await apiFetch<{ ads?: typeof adsList; adsEnabled?: boolean }>('/api/admin/ads');
+        setAdsList(Array.isArray(res?.ads) ? res.ads : []);
+        setAdsEnabled(Boolean(res?.adsEnabled));
       } else if (tab === 'settings') {
         const [setRes, repRes] = await Promise.all([
-          apiFetch<{ settings: Record<string, string> }>('/api/admin/settings'),
-          apiFetch<{ reports: typeof reports; contactMessages: typeof contactMessages }>('/api/admin/reports'),
+          apiFetch<{ settings?: Record<string, string> }>('/api/admin/settings'),
+          apiFetch<{ reports?: typeof reports; contactMessages?: typeof contactMessages }>('/api/admin/reports'),
         ]);
-        setSettings(setRes.settings);
-        setReports(repRes.reports);
-        setContactMessages(repRes.contactMessages);
+        setSettings(setRes?.settings ?? {});
+        setReports(Array.isArray(repRes?.reports) ? repRes.reports : []);
+        setContactMessages(Array.isArray(repRes?.contactMessages) ? repRes.contactMessages : []);
       }
     } catch {
       // ignore
@@ -739,7 +739,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (hash: string) => void }
                     <td className="py-2.5 px-4 font-semibold">{lang === 'ar' ? ch.nameAr : ch.nameEn}</td>
                     <td className="py-2.5 px-3 text-slate-500">{ch.categoryNameEn}</td>
                     <td className="py-2.5 px-3 font-mono-num">
-                      {ch.streamFormat.toUpperCase()} · {ch.qualityLabel}
+                      {(ch.streamFormat || 'hls').toUpperCase()} · {ch.qualityLabel}
                     </td>
                     <td className="py-2.5 px-3">
                       <button

@@ -94,17 +94,17 @@ export function AccountPage({
     if (!user) return;
     try {
       if (tab === 'favorites') {
-        const res = await apiFetch<{ favorites: ChannelItem[] }>('/api/favorites');
-        setFavChannels(res.favorites);
+        const res = await apiFetch<{ favorites?: ChannelItem[] }>('/api/favorites');
+        setFavChannels(Array.isArray(res?.favorites) ? res.favorites : []);
       } else if (tab === 'history') {
-        const res = await apiFetch<{ history: HistoryRow[] }>('/api/history');
-        setHistoryItems(res.history);
+        const res = await apiFetch<{ history?: HistoryRow[] }>('/api/history');
+        setHistoryItems(Array.isArray(res?.history) ? res.history : []);
       } else if (tab === 'devices') {
-        const res = await apiFetch<{ devices: DeviceRow[] }>('/api/profile/devices');
-        setDevices(res.devices);
+        const res = await apiFetch<{ devices?: DeviceRow[] }>('/api/profile/devices');
+        setDevices(Array.isArray(res?.devices) ? res.devices : []);
       } else if (tab === 'notifications') {
-        const res = await apiFetch<{ notifications: NotificationRow[] }>('/api/notifications');
-        setNotifications(res.notifications);
+        const res = await apiFetch<{ notifications?: NotificationRow[] }>('/api/notifications');
+        setNotifications(Array.isArray(res?.notifications) ? res.notifications : []);
       }
     } catch {
       // handled cleanly

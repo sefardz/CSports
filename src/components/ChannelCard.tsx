@@ -1,20 +1,22 @@
 import { Heart, Play } from 'lucide-react';
 import { type ChannelItem, type ContentItem, useApp } from '../context/AppContext.tsx';
 
-export function formatViews(views: number, lang: 'ar' | 'en'): string {
-  if (views >= 1000000) {
-    return `${(views / 1000000).toFixed(1)}M`;
+export function formatViews(views: number, _lang: 'ar' | 'en'): string {
+  const safeViews = Number.isFinite(Number(views)) ? Number(views) : 0;
+  if (safeViews >= 1000000) {
+    return `${(safeViews / 1000000).toFixed(1)}M`;
   }
-  if (views >= 1000) {
-    return `${Math.round(views / 1000)}K`;
+  if (safeViews >= 1000) {
+    return `${Math.round(safeViews / 1000)}K`;
   }
-  return lang === 'ar' ? `${views}` : `${views}`;
+  return `${safeViews}`;
 }
 
 export function formatDuration(seconds: number): string {
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
   if (hrs > 0) {
     return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }

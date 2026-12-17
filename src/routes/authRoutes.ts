@@ -12,14 +12,23 @@ import {
   hashToken,
   parseDeviceInfo,
   sanitizePlainText,
+  timingSafeEqualStr,
   verifyPassword,
 } from '../lib/security.ts';
 import { type AuthRequest, optionalAuth, requireAuth } from '../middleware/auth.ts';
 
 export const authRouter = Router();
 
-// In-memory phone OTP store (short-lived 10 minutes)
-const phoneOtpStore = new Map<string, { code: string; expiresAt: number }>();
+const MAX_CODE_ATTEMPTS = 5;
+
+function isPreviewCodeAllowed(): boolean {
+  return process.env['NODE_ENV'] !== 'production';
+}
+
+// In-memory phone OTP store (short-lived 10 minutes) and verification/reset attempt counters
+const phoneOtpStore = new Map<string, { code: string; expiresAt: number; attempts: number }>();
+const emailVerifyAttempts = new Map<number, number>();
+const resetAttempts = new Map<string, number>();
 
 export function toSafeUser(user: typeof users.$inferSelect) {
   return {
@@ -136,7 +145,7 @@ authRouter.post('/register', async (req, res) => {
     res.status(201).json({
       token,
       user: toSafeUser(created),
-      verificationPreviewCode: verificationCode,
+      ...(isPreviewCodeAllowed() ? { verificationPreviewCode: verificationCode } : {}),
     });
   } catch (error) {
     console.error('Register error:', error);
@@ -201,9 +210,12 @@ authRouter.post('/phone/request', async (req, res) => {
 
     const phone = parsed.data.phone.trim();
     const code = generateSixDigitCode();
-    phoneOtpStore.set(phone, { code, expiresAt: Date.now() + 10 * 60 * 1000 });
+    phoneOtpStore.set(phone, { code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 });
 
-    res.json({ sent: true, previewOtp: code });
+    res.json({
+      sent: true,
+      ...(isPreviewCodeAllowed() ? { previewOtp: code } : {}),
+    });
   } catch (error) {
     console.error('Phone OTP request error:', error);
     res.status(500).json({ error: 'Failed to generate verification code' });
@@ -229,7 +241,18 @@ authRouter.post('/phone/verify', async (req, res) => {
 
     const phone = parsed.data.phone.trim();
     const record = phoneOtpStore.get(phone);
-    if (!record || Date.now() > record.expiresAt || record.code !== parsed.data.code) {
+    if (!record || Date.now() > record.expiresAt) {
+      phoneOtpStore.delete(phone);
+      res.status(401).json({ error: 'Invalid or expired phone verification code' });
+      return;
+    }
+    if (!timingSafeEqualStr(record.code, parsed.data.code)) {
+      record.attempts += 1;
+      if (record.attempts >= MAX_CODE_ATTEMPTS) {
+        phoneOtpStore.delete(phone);
+        res.status(429).json({ error: 'Too many invalid attempts. Please request a new OTP code.' });
+        return;
+      }
       res.status(401).json({ error: 'Invalid or expired phone verification code' });
       return;
     }
@@ -294,10 +317,19 @@ authRouter.post('/verify-email', requireAuth, async (req: AuthRequest, res) => {
       res.json({ user: toSafeUser(user) });
       return;
     }
-    if (!code || !user.verificationCode || code !== user.verificationCode) {
+    if (!code || !user.verificationCode || !timingSafeEqualStr(code, user.verificationCode)) {
+      const nextAttempts = (emailVerifyAttempts.get(user.id) || 0) + 1;
+      emailVerifyAttempts.set(user.id, nextAttempts);
+      if (nextAttempts >= MAX_CODE_ATTEMPTS) {
+        await db.update(users).set({ verificationCode: null }).where(eq(users.id, user.id));
+        emailVerifyAttempts.delete(user.id);
+        res.status(429).json({ error: 'Too many invalid attempts. Please request a new verification code.' });
+        return;
+      }
       res.status(400).json({ error: 'Invalid email verification code' });
       return;
     }
+    emailVerifyAttempts.delete(user.id);
 
     const [updated] = await db
       .update(users)
@@ -329,12 +361,16 @@ authRouter.post('/resend-verification', requireAuth, async (req: AuthRequest, re
       return;
     }
     const code = generateSixDigitCode();
+    emailVerifyAttempts.delete(user.id);
     await db
       .update(users)
       .set({ verificationCode: code, updatedAt: new Date() })
       .where(eq(users.id, user.id));
 
-    res.json({ sent: true, previewCode: code });
+    res.json({
+      sent: true,
+      ...(isPreviewCodeAllowed() ? { previewCode: code } : {}),
+    });
   } catch (error) {
     console.error('Resend verification error:', error);
     res.status(500).json({ error: 'Could not resend verification code' });
@@ -351,12 +387,13 @@ authRouter.post('/forgot-password', async (req, res) => {
 
     const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
     if (rows.length === 0) {
-      // Avoid account enumeration while keeping local preview functional
+      // Avoid account enumeration
       res.json({ sent: true });
       return;
     }
 
     const code = generateSixDigitCode();
+    resetAttempts.delete(email);
     await db
       .update(users)
       .set({
@@ -365,7 +402,10 @@ authRouter.post('/forgot-password', async (req, res) => {
       })
       .where(eq(users.id, rows[0].id));
 
-    res.json({ sent: true, previewCode: code });
+    res.json({
+      sent: true,
+      ...(isPreviewCodeAllowed() ? { previewCode: code } : {}),
+    });
   } catch (error) {
     console.error('Forgot password error:', error);
     res.status(500).json({ error: 'Failed to process password recovery' });
@@ -391,13 +431,26 @@ authRouter.post('/reset-password', async (req, res) => {
     if (
       rows.length === 0 ||
       !rows[0].resetCode ||
-      rows[0].resetCode !== parsed.data.code ||
       !rows[0].resetExpiresAt ||
       new Date() > rows[0].resetExpiresAt
     ) {
       res.status(400).json({ error: 'Invalid or expired password reset code' });
       return;
     }
+
+    if (!timingSafeEqualStr(rows[0].resetCode, parsed.data.code)) {
+      const nextAttempts = (resetAttempts.get(email) || 0) + 1;
+      resetAttempts.set(email, nextAttempts);
+      if (nextAttempts >= MAX_CODE_ATTEMPTS) {
+        await db.update(users).set({ resetCode: null, resetExpiresAt: null }).where(eq(users.id, rows[0].id));
+        resetAttempts.delete(email);
+        res.status(429).json({ error: 'Too many invalid attempts. Please request a new reset code.' });
+        return;
+      }
+      res.status(400).json({ error: 'Invalid or expired password reset code' });
+      return;
+    }
+    resetAttempts.delete(email);
 
     const passwordHash = await hashPassword(parsed.data.newPassword);
     await db

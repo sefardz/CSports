@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Play, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { ChannelCard, ContentCard } from '../components/ChannelCard.tsx';
 import { type ChannelItem, type ContentItem, useApp } from '../context/AppContext.tsx';
 import { apiFetch } from '../lib/api.ts';
@@ -30,49 +30,64 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
   const [continueWatching, setContinueWatching] = useState<HistoryItem[]>([]);
   const [heroIdx, setHeroIdx] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  const loadHome = useCallback(async () => {
+    setLoading(true);
+    setLoadFailed(false);
+    try {
+      const [liveRes, featRes, watchRes, recentRes, highRes] = await Promise.all([
+        apiFetch<{ channels?: ChannelItem[] }>('/api/channels?status=live&sort=live_first&limit=8'),
+        apiFetch<{ channels?: ChannelItem[] }>('/api/channels?featured=true&limit=8'),
+        apiFetch<{ channels?: ChannelItem[] }>('/api/channels?sort=most_watched&limit=8'),
+        apiFetch<{ channels?: ChannelItem[] }>('/api/channels?sort=recent&limit=4'),
+        apiFetch<{ items?: ContentItem[] }>('/api/content?type=highlight&limit=4'),
+      ]);
+      setLiveChannels(Array.isArray(liveRes?.channels) ? liveRes.channels : []);
+      setFeaturedChannels(Array.isArray(featRes?.channels) ? featRes.channels : []);
+      setMostWatched(Array.isArray(watchRes?.channels) ? watchRes.channels : []);
+      setRecentChannels(Array.isArray(recentRes?.channels) ? recentRes.channels : []);
+      setHighlights(Array.isArray(highRes?.items) ? highRes.items : []);
+    } catch {
+      setLoadFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    async function loadHome() {
-      try {
-        const [liveRes, featRes, watchRes, recentRes, highRes] = await Promise.all([
-          apiFetch<{ channels: ChannelItem[] }>('/api/channels?status=live&sort=live_first&limit=8'),
-          apiFetch<{ channels: ChannelItem[] }>('/api/channels?featured=true&limit=8'),
-          apiFetch<{ channels: ChannelItem[] }>('/api/channels?sort=most_watched&limit=8'),
-          apiFetch<{ channels: ChannelItem[] }>('/api/channels?sort=recent&limit=4'),
-          apiFetch<{ items: ContentItem[] }>('/api/content?type=highlight&limit=4'),
-        ]);
-        if (!active) return;
-        setLiveChannels(liveRes.channels);
-        setFeaturedChannels(featRes.channels);
-        setMostWatched(watchRes.channels);
-        setRecentChannels(recentRes.channels);
-        setHighlights(highRes.items);
-      } catch {
-        // handled cleanly
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
     loadHome();
-    return () => {
-      active = false;
-    };
-  }, []);
+  }, [loadHome]);
 
   useEffect(() => {
     if (!user) {
       setContinueWatching([]);
       return;
     }
-    apiFetch<{ history: HistoryItem[] }>('/api/history')
+    let active = true;
+    apiFetch<{ history?: HistoryItem[] }>('/api/history')
       .then((res) => {
-        setContinueWatching(res.history.filter((h) => h.progressSeconds > 0).slice(0, 4));
+        if (!active) return;
+        const list = Array.isArray(res?.history) ? res.history : [];
+        setContinueWatching(list.filter((h) => (h?.progressSeconds ?? 0) > 0).slice(0, 4));
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setContinueWatching([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [user]);
 
-  const heroSlides = featuredChannels.slice(0, 4);
+  const safeCategories = Array.isArray(categories) ? categories : [];
+  const safeFeatured = Array.isArray(featuredChannels) ? featuredChannels : [];
+  const safeLive = Array.isArray(liveChannels) ? liveChannels : [];
+  const safeMostWatched = Array.isArray(mostWatched) ? mostWatched : [];
+  const safeRecent = Array.isArray(recentChannels) ? recentChannels : [];
+  const safeHighlights = Array.isArray(highlights) ? highlights : [];
+
+  const heroSource = safeFeatured.length > 0 ? safeFeatured : safeLive;
+  const heroSlides = heroSource.slice(0, 4);
 
   useEffect(() => {
     if (heroSlides.length <= 1) return;
@@ -82,14 +97,37 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
     return () => window.clearInterval(timer);
   }, [heroSlides.length]);
 
-  const currentHero = heroSlides[heroIdx];
+  const currentHero = heroSlides[heroIdx] ?? heroSlides[0];
 
   return (
     <div className="space-y-14 pb-12">
       {/* Dynamic Hero Carousel */}
       <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-6">
-        {loading || !currentHero ? (
+        {loading ? (
           <div className="h-[380px] sm:h-[460px] rounded-2xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        ) : !currentHero ? (
+          <div className="h-[300px] sm:h-[360px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col items-center justify-center p-6 text-center gap-4">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+              {t.brand}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md">
+              {loadFailed
+                ? lang === 'ar'
+                  ? 'تعذر تحميل القنوات مؤقتاً. يرجى المحاولة مرة أخرى.'
+                  : 'Unable to load channels right now. Please try again.'
+                : lang === 'ar'
+                  ? 'استكشف القنوات الرياضية المباشرة والملخصات.'
+                  : 'Explore authorized live sports channels and match highlights.'}
+            </p>
+            <button
+              type="button"
+              onClick={loadHome}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{lang === 'ar' ? 'تحديث القنوات' : 'Refresh Channels'}</span>
+            </button>
+          </div>
         ) : (
           <div className="relative h-[380px] sm:h-[480px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950">
             <img
@@ -229,7 +267,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {liveChannels.slice(0, 8).map((ch) => (
+          {safeLive.slice(0, 8).map((ch) => (
             <ChannelCard key={ch.id} channel={ch} onSelect={(slug) => onNavigate(`#/watch/${slug}`)} />
           ))}
         </div>
@@ -250,7 +288,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </button>
         </div>
         <div className="flex gap-5 overflow-x-auto no-scrollbar pb-2 snap-x">
-          {featuredChannels.map((ch) => (
+          {safeFeatured.map((ch) => (
             <div key={ch.id} className="w-[280px] sm:w-[310px] shrink-0 snap-start">
               <ChannelCard channel={ch} onSelect={(slug) => onNavigate(`#/watch/${slug}`)} />
             </div>
@@ -273,7 +311,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {categories.slice(0, 4).map((cat) => (
+          {safeCategories.slice(0, 4).map((cat) => (
             <button
               key={cat.id}
               type="button"
@@ -314,7 +352,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {mostWatched.slice(0, 4).map((ch) => (
+          {safeMostWatched.slice(0, 4).map((ch) => (
             <ChannelCard key={ch.id} channel={ch} onSelect={(slug) => onNavigate(`#/watch/${slug}`)} />
           ))}
         </div>
@@ -328,7 +366,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {recentChannels.map((ch) => (
+          {safeRecent.map((ch) => (
             <ChannelCard key={ch.id} channel={ch} onSelect={(slug) => onNavigate(`#/watch/${slug}`)} />
           ))}
         </div>
@@ -349,7 +387,7 @@ export function HomePage({ onNavigate }: { onNavigate: (hash: string) => void })
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {highlights.map((item) => (
+          {safeHighlights.map((item) => (
             <ContentCard key={item.id} item={item} onSelect={(slug) => onNavigate(`#/content/${slug}`)} />
           ))}
         </div>

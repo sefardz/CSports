@@ -24,7 +24,7 @@ export const publicRouter = Router();
 publicRouter.get('/categories', async (_req, res) => {
   try {
     await ensureSeeded();
-    const cached = appCache.get<unknown>('categories:all');
+    const cached = await appCache.getAsync<unknown>('categories:all');
     if (cached) {
       res.json({ categories: cached });
       return;
@@ -48,7 +48,7 @@ publicRouter.get('/categories', async (_req, res) => {
       liveCount: countMap.get(cat.id)?.liveCount ?? 0,
     }));
 
-    appCache.set('categories:all', enriched, 60);
+    await appCache.setAsync('categories:all', enriched, 60);
     res.json({ categories: enriched });
   } catch (error) {
     console.error('Categories fetch error:', error);

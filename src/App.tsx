@@ -1,14 +1,40 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { AppProvider } from './context/AppContext.tsx';
-import { AccountPage } from './pages/AccountPage.tsx';
-import { AdminPage } from './pages/AdminPage.tsx';
-import { CatalogPage } from './pages/CatalogPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
-import { InfoPage, type InfoSlug } from './pages/InfoPage.tsx';
-import { WatchPage } from './pages/WatchPage.tsx';
+import type { InfoSlug } from './pages/InfoPage.tsx';
+
+const CatalogPage = lazy(() =>
+  import('./pages/CatalogPage.tsx').then((m) => ({ default: m.CatalogPage })),
+);
+const WatchPage = lazy(() =>
+  import('./pages/WatchPage.tsx').then((m) => ({ default: m.WatchPage })),
+);
+const AccountPage = lazy(() =>
+  import('./pages/AccountPage.tsx').then((m) => ({ default: m.AccountPage })),
+);
+const AdminPage = lazy(() =>
+  import('./pages/AdminPage.tsx').then((m) => ({ default: m.AdminPage })),
+);
+const InfoPage = lazy(() =>
+  import('./pages/InfoPage.tsx').then((m) => ({ default: m.InfoPage })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      <div className="h-[300px] sm:h-[400px] rounded-2xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        {Array.from({ length: 4 }).map((_, idx) => (
+          <div key={idx} className="aspect-video rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function CsportsShell() {
   const [route, setRoute] = useState<string>(() => window.location.hash || '#/');
@@ -32,7 +58,8 @@ function CsportsShell() {
     }
   };
 
-  const parts = route.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const safeRoute = typeof route === 'string' ? route : '#/';
+  const parts = safeRoute.replace(/^#\/?/, '').split('/').filter(Boolean);
   const section = parts[0] || '';
   const param = parts[1] || '';
 
@@ -88,8 +115,12 @@ function CsportsShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100">
-      <Navbar route={route} onNavigate={navigate} onOpenAuth={() => setAuthModalOpen(true)} />
-      <main className="flex-1">{renderPage()}</main>
+      <Navbar route={safeRoute} onNavigate={navigate} onOpenAuth={() => setAuthModalOpen(true)} />
+      <main className="flex-1">
+        <ErrorBoundary>
+          <Suspense fallback={<RouteLoadingFallback />}>{renderPage()}</Suspense>
+        </ErrorBoundary>
+      </main>
       <Footer onNavigate={navigate} />
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
     </div>
@@ -98,8 +129,10 @@ function CsportsShell() {
 
 export default function App() {
   return (
-    <AppProvider>
-      <CsportsShell />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <CsportsShell />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

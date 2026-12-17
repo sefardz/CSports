@@ -15,10 +15,14 @@ export async function getActiveBearerToken(): Promise<string | null> {
   if (memorySessionToken) {
     return memorySessionToken;
   }
-  await auth.authStateReady();
-  const fbUser = auth.currentUser;
-  if (fbUser) {
-    return fbUser.getIdToken();
+  try {
+    await auth.authStateReady();
+    const fbUser = auth.currentUser;
+    if (fbUser) {
+      return await fbUser.getIdToken();
+    }
+  } catch {
+    // Ignore Firebase auth readiness error so public endpoints still function
   }
   return null;
 }
@@ -32,20 +36,27 @@ export async function apiFetch<T = unknown>(
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(url, { ...init, headers });
-  const contentType = res.headers.get('content-type') || '';
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     let code: string | undefined;
     if (contentType.includes('application/json')) {
-      const errJson = (await res.json()) as { error?: string; code?: string };
-      if (errJson.error) message = errJson.error;
-      if (errJson.code) code = errJson.code;
+      try {
+        const errJson = (await res.json()) as { error?: string; code?: string };
+        if (errJson?.error) message = errJson.error;
+        if (errJson?.code) code = errJson.code;
+      } catch {
+        // ignore malformed error JSON
+      }
     }
     const err = new Error(message) as Error & { status?: number; code?: string };
     err.status = res.status;
@@ -53,8 +64,20 @@ export async function apiFetch<T = unknown>(
     throw err;
   }
 
-  if (contentType.includes('application/json')) {
-    return (await res.json()) as T;
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Expected JSON response from ${url}, received ${contentType || 'unknown content-type'}`);
   }
-  return (await res.text()) as unknown as T;
+
+  try {
+    const data = (await res.json()) as T;
+    if (data === null || typeof data !== 'object') {
+      throw new Error(`Unexpected JSON payload shape from ${url}`);
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Unexpected JSON')) {
+      throw err;
+    }
+    throw new Error(`Failed to parse JSON response from ${url}`);
+  }
 }

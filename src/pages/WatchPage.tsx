@@ -81,8 +81,8 @@ export function WatchPage({
   const loadComments = useCallback(async (targetId: number) => {
     try {
       const q = mode === 'channel' ? `channelId=${targetId}` : `contentId=${targetId}`;
-      const res = await apiFetch<{ comments: CommentRow[] }>(`/api/comments?${q}`);
-      setComments(res.comments);
+      const res = await apiFetch<{ comments?: CommentRow[] }>(`/api/comments?${q}`);
+      setComments(Array.isArray(res?.comments) ? res.comments : []);
     } catch {
       // ignore
     }
@@ -98,11 +98,12 @@ export function WatchPage({
     async function load() {
       try {
         // Fetch public ads config
-        apiFetch<{ adsEnabled: boolean; ads: AdItem[] }>('/api/public/config')
+        apiFetch<{ adsEnabled?: boolean; ads?: AdItem[] }>('/api/public/config')
           .then((cfg) => {
             if (!active) return;
-            if (cfg.adsEnabled && cfg.ads.length > 0) {
-              setSidebarAd(cfg.ads.find((a) => a.placement === 'sidebar_card') || cfg.ads[0]);
+            const ads = Array.isArray(cfg?.ads) ? cfg.ads : [];
+            if (cfg?.adsEnabled && ads.length > 0) {
+              setSidebarAd(ads.find((a) => a.placement === 'sidebar_card') || ads[0]);
             } else {
               setSidebarAd(null);
             }
@@ -110,12 +111,12 @@ export function WatchPage({
           .catch(() => {});
 
         if (mode === 'channel') {
-          const detail = await apiFetch<{ channel: ChannelItem; recommended: ChannelItem[] }>(
+          const detail = await apiFetch<{ channel?: ChannelItem; recommended?: ChannelItem[] }>(
             `/api/channels/${slug}`,
           );
-          if (!active) return;
+          if (!active || !detail?.channel) return;
           setChannel(detail.channel);
-          setRecommended(detail.recommended);
+          setRecommended(Array.isArray(detail.recommended) ? detail.recommended : []);
           loadComments(detail.channel.id);
 
           if (!user) {
@@ -140,8 +141,9 @@ export function WatchPage({
         } else {
           // Content mode (replay/highlight)
           if (!user) {
-            const list = await apiFetch<{ items: Array<typeof contentMeta> }>(`/api/content?limit=40`);
-            const found = list.items.find((i) => (i as unknown as { slug: string }).slug === slug) || null;
+            const list = await apiFetch<{ items?: Array<typeof contentMeta> }>(`/api/content?limit=40`);
+            const items = Array.isArray(list?.items) ? list.items : [];
+            const found = items.find((i) => (i as unknown as { slug?: string })?.slug === slug) || null;
             if (active && found) {
               setContentMeta(found);
               loadComments(found.id);
@@ -152,7 +154,7 @@ export function WatchPage({
               const res = await apiFetch<{ content: NonNullable<typeof contentMeta> }>(
                 `/api/content/${slug}/stream`,
               );
-              if (!active) return;
+              if (!active || !res?.content) return;
               setContentMeta(res.content);
               setStreamAuth({
                 streamUrl: res.content.streamUrl,
@@ -387,7 +389,7 @@ export function WatchPage({
                         <span aria-hidden="true">·</span>
                         <span>{channel.qualityLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{channel.streamFormat.toUpperCase()}</span>
+                        <span>{(channel.streamFormat || 'hls').toUpperCase()}</span>
                         <span aria-hidden="true">·</span>
                         <span className={channel.isLive ? 'text-red-500 font-semibold' : ''}>
                           {channel.isLive ? t.hero.liveLabel : t.catalog.statusOffline}
@@ -451,7 +453,7 @@ export function WatchPage({
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
                 <div>
                   <div className="text-slate-500">{t.player.format}</div>
-                  <div className="font-mono-num font-semibold mt-0.5">{channel.streamFormat.toUpperCase()}</div>
+                  <div className="font-mono-num font-semibold mt-0.5">{(channel.streamFormat || 'hls').toUpperCase()}</div>
                 </div>
                 <div>
                   <div className="text-slate-500">{t.player.quality}</div>
@@ -568,7 +570,12 @@ export function WatchPage({
           <aside className="lg:col-span-4 space-y-5">
             {sidebarAd && (
               <a
-                href={sidebarAd.targetUrl}
+                href={
+                  /^(https?:\/\/|\/(?!\/)|#\/)/i.test((sidebarAd.targetUrl || '').trim())
+                    ? sidebarAd.targetUrl.trim()
+                    : '#/'
+                }
+                rel="noopener noreferrer"
                 onClick={() => {
                   apiFetch(`/api/ads/${sidebarAd.id}/click`, { method: 'POST' }).catch(() => {});
                 }}
@@ -595,7 +602,7 @@ export function WatchPage({
             <div className="space-y-3">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">{t.sections.recommended}</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
-                {recommended.slice(0, 6).map((ch) => (
+                {(Array.isArray(recommended) ? recommended : []).slice(0, 6).map((ch) => (
                   <ChannelCard key={ch.id} channel={ch} onSelect={(s) => onNavigate(`#/watch/${s}`)} />
                 ))}
               </div>

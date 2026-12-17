@@ -138,8 +138,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const loadFavorites = useCallback(async () => {
     try {
-      const data = await apiFetch<{ favorites: Array<{ id: number }> }>('/api/favorites');
-      setFavoritesSet(new Set(data.favorites.map((f) => f.id)));
+      const data = await apiFetch<{ favorites?: Array<{ id: number }> }>('/api/favorites');
+      const list = Array.isArray(data?.favorites) ? data.favorites : [];
+      setFavoritesSet(new Set(list.map((f) => f.id)));
     } catch {
       setFavoritesSet(new Set());
     }
@@ -148,9 +149,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshMe = useCallback(async () => {
     try {
       const data = await apiFetch<{ user: UserProfile | null; hasAdmin: boolean }>('/api/auth/me');
-      setUser(data.user);
-      setHasAdmin(data.hasAdmin);
-      if (data.user) {
+      setUser(data?.user ?? null);
+      setHasAdmin(data?.hasAdmin !== false);
+      if (data?.user) {
         if (data.user.preferredLang === 'ar' || data.user.preferredLang === 'en') {
           setLangState(data.user.preferredLang);
         }
@@ -169,47 +170,168 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [loadFavorites]);
 
   useEffect(() => {
-    apiFetch<{ categories: CategoryItem[] }>('/api/categories')
-      .then((res) => setCategories(res.categories))
-      .catch(() => {});
+    let active = true;
+    apiFetch<{ categories?: CategoryItem[] }>('/api/categories')
+      .then((res) => {
+        if (!active) return;
+        setCategories(Array.isArray(res?.categories) ? res.categories : []);
+      })
+      .catch(() => {
+        if (active) setCategories([]);
+      });
 
     const unsub = onAuthStateChanged(auth, () => {
       refreshMe();
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [refreshMe]);
 
-  // WebSocket live connection
+  // WebSocket live connection with controlled exponential backoff and clean teardown
   useEffect(() => {
+    if (typeof WebSocket === 'undefined') return;
+
+    const MAX_RETRIES = 5;
     let ws: WebSocket | null = null;
     let timer: number | null = null;
+    let attempt = 0;
     let closedByCleanup = false;
 
-    const connect = () => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-      ws.onopen = () => setWsConnected(true);
-      ws.onmessage = (ev) => {
-        try {
-          const parsed = JSON.parse(ev.data) as { type: string; data: Record<string, unknown> };
-          setLastWsEvent(parsed);
-        } catch {
-          // ignore malformed messages
-        }
-      };
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!closedByCleanup) {
-          timer = window.setTimeout(connect, 5000);
-        }
-      };
+    const clearReconnectTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
     };
 
+    const cleanupSocket = () => {
+      if (!ws) return;
+      const socketToClose = ws;
+      ws = null;
+      socketToClose.onmessage = null;
+      socketToClose.onerror = null;
+      socketToClose.onclose = null;
+      if (socketToClose.readyState === WebSocket.CONNECTING) {
+        socketToClose.onopen = () => {
+          try {
+            socketToClose.close();
+          } catch {
+            // ignore
+          }
+        };
+      } else {
+        socketToClose.onopen = null;
+        if (socketToClose.readyState === WebSocket.OPEN) {
+          try {
+            socketToClose.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (closedByCleanup || timer !== null) return;
+      if (document.hidden || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return;
+      }
+      if (attempt >= MAX_RETRIES) {
+        return;
+      }
+      const delay = Math.min(30000, 2000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 500);
+      attempt += 1;
+      timer = window.setTimeout(() => {
+        timer = null;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (closedByCleanup) return;
+      if (document.hidden || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return;
+      }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
+      clearReconnectTimer();
+      cleanupSocket();
+
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws = socket;
+
+        socket.onopen = () => {
+          if (closedByCleanup) {
+            try {
+              socket.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          attempt = 0;
+          setWsConnected(true);
+        };
+
+        socket.onmessage = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.data) as { type: string; data: Record<string, unknown> };
+            if (parsed && typeof parsed.type === 'string') {
+              setLastWsEvent(parsed);
+            }
+          } catch {
+            // ignore malformed messages
+          }
+        };
+
+        socket.onerror = () => {
+          setWsConnected(false);
+        };
+
+        socket.onclose = () => {
+          if (ws === socket) {
+            ws = null;
+          }
+          setWsConnected(false);
+          if (!closedByCleanup) {
+            scheduleReconnect();
+          }
+        };
+      } catch {
+        setWsConnected(false);
+        scheduleReconnect();
+      }
+    };
+
+    const handleVisibilityOrOnline = () => {
+      if (closedByCleanup) return;
+      if (!document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        if (!ws || ws.readyState === WebSocket.CLOSED) {
+          attempt = 0;
+          clearReconnectTimer();
+          connect();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
+
     connect();
+
     return () => {
       closedByCleanup = true;
-      if (timer) window.clearTimeout(timer);
-      ws?.close();
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+      clearReconnectTimer();
+      cleanupSocket();
+      setWsConnected(false);
     };
   }, []);
 
