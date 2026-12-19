@@ -8,8 +8,8 @@ import { eq, sql } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import { db, pool } from './src/db/index.ts';
 import { channels } from './src/db/schema.ts';
-import { ensureSeeded } from './src/db/seed.ts';
 import { appCache } from './src/lib/cache.ts';
+import { getRuntimeSettings, isAppInstalledFast } from './src/lib/install-state.ts';
 import {
   getWsClientCount,
   registerWsClient,
@@ -45,15 +45,26 @@ async function bootstrapServer() {
     next();
   });
 
-  // Explicit origin-checked CORS for API routes
-  app.use('/api', (req, res, next) => {
+  // Explicit origin-checked CORS for API routes (combines env + installer settings)
+  app.use('/api', async (req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && allowedOrigins.has(origin.replace(/\/+$/, ''))) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+    if (origin) {
+      const runtime = await getRuntimeSettings();
+      const dynamicAllowed = new Set<string>([
+        ...allowedOrigins,
+        ...(runtime.appUrl ? [runtime.appUrl.replace(/\/+$/, '')] : []),
+        ...runtime.corsAllowedOrigins,
+      ]);
+      if (dynamicAllowed.has(origin.replace(/\/+$/, ''))) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization,Content-Type,X-CSRF-Token,X-Requested-With,X-Install-Token',
+        );
+      }
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -62,7 +73,7 @@ async function bootstrapServer() {
     next();
   });
 
-  app.use(['/api/auth', '/api/admin', '/api/profile'], (_req, res, next) => {
+  app.use(['/api/auth', '/api/admin', '/api/profile', '/api/install'], (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
@@ -92,8 +103,10 @@ async function bootstrapServer() {
     } catch {
       dbStatus = 'error';
     }
+    const installed = dbStatus === 'connected' ? await isAppInstalledFast() : false;
     res.status(dbStatus === 'connected' ? 200 : 503).json({
       ok: dbStatus === 'connected',
+      installed,
       mode: isProd ? 'production' : 'development',
       database: dbStatus,
       cache: appCache.getBackend(),
@@ -119,7 +132,11 @@ async function bootstrapServer() {
 
   app.get('/sitemap.xml', async (req, res) => {
     try {
-      await ensureSeeded();
+      const installed = await isAppInstalledFast();
+      if (!installed) {
+        res.status(503).type('text/plain').send('Installation pending');
+        return;
+      }
       const base = process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`;
       const activeChannels = await db
         .select({ slug: channels.slug })
@@ -252,9 +269,13 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
   const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
   server.listen(port, '0.0.0.0', () => {
     console.log(`CSPORTS server listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`);
-    void ensureSeeded().catch((err) => {
-      console.error('Deferred schema/seed initialization warning:', err);
-    });
+    void isAppInstalledFast()
+      .then((installed) => {
+        if (!installed) {
+          console.log('CSPORTS installation wizard ready at /install');
+        }
+      })
+      .catch(() => {});
   });
 
   const shutdown = () => {

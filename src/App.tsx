@@ -3,7 +3,7 @@ import { AuthModal } from './components/AuthModal.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar } from './components/Navbar.tsx';
-import { AppProvider } from './context/AppContext.tsx';
+import { AppProvider, useApp } from './context/AppContext.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import type { InfoSlug } from './pages/InfoPage.tsx';
 
@@ -22,6 +22,9 @@ const AdminPage = lazy(() =>
 const InfoPage = lazy(() =>
   import('./pages/InfoPage.tsx').then((m) => ({ default: m.InfoPage })),
 );
+const InstallWizardPage = lazy(() =>
+  import('./pages/InstallWizardPage.tsx').then((m) => ({ default: m.InstallWizardPage })),
+);
 
 function RouteLoadingFallback() {
   return (
@@ -37,19 +40,79 @@ function RouteLoadingFallback() {
 }
 
 function CsportsShell() {
+  const { installed, installLoading, setInstalled, refreshMe } = useApp();
   const [route, setRoute] = useState<string>(() => window.location.hash || '#/');
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   useEffect(() => {
     const onHashChange = () => {
       setRoute(window.location.hash || '#/');
+      setPathname(window.location.pathname || '/');
       window.scrollTo({ top: 0 });
     };
+    const onPopState = () => {
+      setPathname(window.location.pathname || '/');
+      setRoute(window.location.hash || '#/');
+    };
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('popstate', onPopState);
+    };
   }, []);
 
+  const isInstallUrl = pathname === '/install' || pathname.startsWith('/install/') || route.startsWith('#/install');
+
+  // Enforce automatic routing between /install and normal platform based on lock status
+  useEffect(() => {
+    if (installLoading) return;
+    if (!installed && !isInstallUrl) {
+      window.history.replaceState({}, '', '/install');
+      setPathname('/install');
+      setRoute('');
+    } else if (installed && isInstallUrl) {
+      window.history.replaceState({}, '', '/');
+      setPathname('/');
+      setRoute('#/');
+    }
+  }, [installed, installLoading, isInstallUrl]);
+
+  if (installLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] flex items-center justify-center">
+        <div className="text-sm font-medium text-slate-500 dark:text-slate-400">CSPORTS…</div>
+      </div>
+    );
+  }
+
+  if (!installed) {
+    return (
+      <ErrorBoundary>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <InstallWizardPage
+            onComplete={() => {
+              setInstalled(true);
+              window.history.replaceState({}, '', '/');
+              setPathname('/');
+              setRoute('#/');
+              void refreshMe();
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
   const navigate = (hash: string) => {
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', `/${hash}`);
+      setPathname('/');
+      setRoute(hash);
+      window.scrollTo({ top: 0 });
+      return;
+    }
     if (window.location.hash !== hash) {
       window.location.hash = hash;
     } else {

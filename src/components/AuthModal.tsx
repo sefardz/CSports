@@ -1,8 +1,7 @@
 import { X } from 'lucide-react';
 import React, { useState } from 'react';
 import { type UserProfile, useApp } from '../context/AppContext.tsx';
-import { apiFetch, setMemorySessionToken } from '../lib/api.ts';
-import { signInWithGoogle } from '../lib/firebase.ts';
+import { apiFetch, setMemoryCsrfToken, setMemorySessionToken } from '../lib/api.ts';
 
 type AuthMode = 'login' | 'register' | 'phone' | 'forgot';
 
@@ -37,35 +36,35 @@ export function AuthModal({
 
   if (!open) return null;
 
-  const handleGoogle = async () => {
-    setError('');
-    setBusy(true);
-    try {
-      setMemorySessionToken(null);
-      await signInWithGoogle();
-      await refreshMe();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     setBusy(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
+      const res = await apiFetch<{ token: string; csrfToken?: string; user: UserProfile }>(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        },
+      );
       setMemorySessionToken(res.token);
+      if (res.csrfToken) setMemoryCsrfToken(res.csrfToken);
       await refreshMe();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      const typed = err as Error & { code?: string };
+      if (typed?.code === 'PASSWORD_SETUP_REQUIRED') {
+        setMode('forgot');
+        setNotice(
+          lang === 'ar'
+            ? 'تم نقل حسابك من مزود الدخول السابق ويحتاج إلى تعيين كلمة مرور جديدة. اطلب رمز الاستعادة لإكمال التفعيل مع الاحتفاظ بكامل بياناتك.'
+            : 'Your account was migrated from the previous sign-in provider and needs a new password. Request a recovery code below to keep your profile and history.',
+        );
+      } else {
+        setError(typed?.message || 'Login failed');
+      }
     } finally {
       setBusy(false);
     }
@@ -79,18 +78,25 @@ export function AuthModal({
     try {
       const res = await apiFetch<{
         token: string;
+        csrfToken?: string;
         user: UserProfile;
         verificationPreviewCode?: string;
+        emailSent?: boolean;
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ fullName, email, password, country, preferredLang: lang }),
       });
       setMemorySessionToken(res.token);
+      if (res.csrfToken) setMemoryCsrfToken(res.csrfToken);
       await refreshMe();
       setNotice(
         res.verificationPreviewCode
           ? `${t.auth.verificationNotice} ${res.verificationPreviewCode}`
-          : t.auth.verificationNotice,
+          : res.emailSent
+            ? lang === 'ar'
+              ? 'تم إنشاء حسابك وإرسال رمز التوثيق إلى بريدك الإلكتروني.'
+              : 'Account created! A verification code has been sent to your email.'
+            : t.auth.verificationNotice,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -131,11 +137,15 @@ export function AuthModal({
     setError('');
     setBusy(true);
     try {
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/phone/verify', {
-        method: 'POST',
-        body: JSON.stringify({ phone, code: otpCode, fullName: fullName || undefined, preferredLang: lang }),
-      });
+      const res = await apiFetch<{ token: string; csrfToken?: string; user: UserProfile }>(
+        '/api/auth/phone/verify',
+        {
+          method: 'POST',
+          body: JSON.stringify({ phone, code: otpCode, fullName: fullName || undefined, preferredLang: lang }),
+        },
+      );
       setMemorySessionToken(res.token);
+      if (res.csrfToken) setMemoryCsrfToken(res.csrfToken);
       await refreshMe();
       onClose();
     } catch (err) {
@@ -151,16 +161,29 @@ export function AuthModal({
     setNotice('');
     setBusy(true);
     try {
-      const res = await apiFetch<{ sent: boolean; previewCode?: string }>('/api/auth/forgot-password', {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
+      const res = await apiFetch<{ sent: boolean; emailSent?: boolean; previewCode?: string }>(
+        '/api/auth/forgot-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email }),
+        },
+      );
       setResetSent(true);
       if (res.previewCode) {
         setNotice(
           lang === 'ar'
             ? `رمز استعادة كلمة المرور: ${res.previewCode}`
             : `Password recovery code: ${res.previewCode}`,
+        );
+      } else {
+        setNotice(
+          res.emailSent
+            ? lang === 'ar'
+              ? 'إذا كان البريد مسجلاً لدينا، فقد تم إرسال رمز الاستعادة إليه.'
+              : 'If an account matches this email, a recovery code has been sent.'
+            : lang === 'ar'
+              ? 'تم إنشاء طلب الاستعادة. تواصل مع الإدارة إذا لم تكن خدمة البريد مفعّلة.'
+              : 'Recovery request submitted. Contact support if outbound email is not yet configured.',
         );
       }
     } catch (err) {
@@ -182,6 +205,8 @@ export function AuthModal({
       setNotice(lang === 'ar' ? 'تم تحديث كلمة المرور. يمكنك الدخول الآن.' : 'Password updated. You can sign in now.');
       setMode('login');
       setResetSent(false);
+      setResetCode('');
+      setNewPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reset failed');
     } finally {
@@ -205,30 +230,6 @@ export function AuthModal({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Google Sign-In */}
-        <button
-          type="button"
-          onClick={handleGoogle}
-          disabled={busy}
-          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white flex items-center justify-center gap-2.5 transition-colors"
-        >
-          <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z" />
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z" />
-            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10 0 12s.4 3.8 1.2 5.4l4-3.1z" />
-            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c1-2.9 3.7-4.9 6.8-4.9z" />
-          </svg>
-          <span>{t.auth.googleSignIn}</span>
-        </button>
-
-        <div className="relative flex items-center justify-center">
-          <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
-          <span className="bg-white dark:bg-[#111827] px-3 text-xs text-slate-500 whitespace-nowrap">
-            {t.auth.orContinueWith}
-          </span>
-          <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
         </div>
 
         {/* Auth Mode Tabs */}
@@ -284,6 +285,7 @@ export function AuthModal({
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t.auth.email}
@@ -292,6 +294,7 @@ export function AuthModal({
             <input
               type="password"
               required
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={t.auth.password}
@@ -300,7 +303,7 @@ export function AuthModal({
             <button
               type="submit"
               disabled={busy}
-              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
               {t.auth.loginBtn}
             </button>
@@ -312,6 +315,7 @@ export function AuthModal({
             <input
               type="text"
               required
+              autoComplete="name"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder={t.auth.fullName}
@@ -320,6 +324,7 @@ export function AuthModal({
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t.auth.email}
@@ -329,6 +334,7 @@ export function AuthModal({
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={t.auth.password}
@@ -352,7 +358,7 @@ export function AuthModal({
             <button
               type="submit"
               disabled={busy}
-              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
               {t.auth.registerBtn}
             </button>
@@ -392,7 +398,7 @@ export function AuthModal({
             <button
               type="submit"
               disabled={busy}
-              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
               {otpSent ? t.auth.verifyPhone : t.auth.sendOtp}
             </button>
@@ -404,6 +410,7 @@ export function AuthModal({
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t.auth.email}
@@ -424,6 +431,7 @@ export function AuthModal({
                   type="password"
                   required
                   minLength={8}
+                  autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder={t.auth.newPassword}
@@ -434,7 +442,7 @@ export function AuthModal({
             <button
               type="submit"
               disabled={busy}
-              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+              className="w-full min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
             >
               {resetSent ? t.auth.resetBtn : t.auth.sendResetCode}
             </button>

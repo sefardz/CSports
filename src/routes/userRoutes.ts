@@ -129,7 +129,7 @@ userRouter.post('/profile/password', requireAuth, async (req: AuthRequest, res) 
     const newHash = await hashPassword(parsed.data.newPassword);
     await db
       .update(users)
-      .set({ passwordHash: newHash, updatedAt: new Date() })
+      .set({ passwordHash: newHash, passwordUpdatedAt: new Date(), updatedAt: new Date() })
       .where(eq(users.id, user.id));
 
     await db.insert(notifications).values({

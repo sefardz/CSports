@@ -1,31 +1,52 @@
+import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+const BCRYPT_ROUNDS = 12;
+
+export function isSessionSecretConfigured(): boolean {
+  const configured = (process.env['SESSION_SECRET'] || '').trim();
+  return configured.length >= 32;
+}
 
 function getSessionSecret(): string {
-  return process.env['SESSION_SECRET'] || EPHEMERAL_SECRET;
+  return (process.env['SESSION_SECRET'] || '').trim() || EPHEMERAL_SECRET;
 }
 
-export function hashPassword(password: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const salt = crypto.randomBytes(16).toString('hex');
-    crypto.scrypt(password, salt, 64, (err, derivedKey) => {
-      if (err) return reject(err);
-      resolve(`${salt}:${derivedKey.toString('hex')}`);
-    });
-  });
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, BCRYPT_ROUNDS);
 }
 
-export function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+export function isBcryptHash(storedHash: string): boolean {
+  return /^\$2[aby]\$\d{2}\$/.test(storedHash);
+}
+
+export function needsPasswordRehash(storedHash: string): boolean {
+  return !isBcryptHash(storedHash);
+}
+
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (!password || !storedHash) return false;
+
+  // Primary: bcryptjs hash ($2a$ / $2b$ / $2y$)
+  if (isBcryptHash(storedHash)) {
+    return bcrypt.compare(password, storedHash);
+  }
+
+  // Legacy compatibility: existing scrypt (salt:hex) password hashes created before migration
   return new Promise((resolve, reject) => {
     const parts = storedHash.split(':');
     if (parts.length !== 2) return resolve(false);
     const [salt, keyHex] = parts;
     crypto.scrypt(password, salt, 64, (err, derivedKey) => {
       if (err) return reject(err);
-      const keyBuf = Buffer.from(keyHex, 'hex');
-      if (keyBuf.length !== derivedKey.length) return resolve(false);
-      resolve(crypto.timingSafeEqual(keyBuf, derivedKey));
+      try {
+        const keyBuf = Buffer.from(keyHex, 'hex');
+        if (keyBuf.length !== derivedKey.length) return resolve(false);
+        resolve(crypto.timingSafeEqual(keyBuf, derivedKey));
+      } catch {
+        resolve(false);
+      }
     });
   });
 }
@@ -42,11 +63,17 @@ export function verifySignedSessionFormat(token: string): boolean {
   const parts = body.split('.');
   if (parts.length !== 2) return false;
   const [raw, sig] = parts;
+  if (!/^[a-f0-9]{64}$/i.test(raw) || !/^[a-f0-9]{64}$/i.test(sig)) return false;
+
   const expected = crypto.createHmac('sha256', getSessionSecret()).update(raw).digest('hex');
   const sigBuf = Buffer.from(sig, 'hex');
   const expBuf = Buffer.from(expected, 'hex');
   if (sigBuf.length !== expBuf.length) return false;
   return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+export function generateCsrfToken(): string {
+  return crypto.randomBytes(24).toString('hex');
 }
 
 export function hashToken(token: string): string {
@@ -80,6 +107,15 @@ export function isValidStreamUrl(urlStr: string): boolean {
   }
 }
 
+export function isSafeAppUrl(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function isSafeUiUrl(urlStr: string): boolean {
   const trimmed = urlStr.trim();
   if (!trimmed) return false;
@@ -105,7 +141,6 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   ) {
     return true;
   }
-  // IPv4 literal checks
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
     const a = Number(ipv4Match[1]);
@@ -116,7 +151,6 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
   }
-  // IPv6 unique local / link-local
   if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
     return true;
   }

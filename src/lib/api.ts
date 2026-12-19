@@ -1,7 +1,6 @@
-import { auth } from './firebase.ts';
-
-// Custom email/phone session token stored strictly in JS memory (never localStorage/sessionStorage)
+// Session token stored strictly in JS memory as Bearer fallback alongside HttpOnly session cookie
 let memorySessionToken: string | null = null;
+let memoryCsrfToken: string | null = null;
 
 export function setMemorySessionToken(token: string | null) {
   memorySessionToken = token;
@@ -11,30 +10,35 @@ export function getMemorySessionToken(): string | null {
   return memorySessionToken;
 }
 
-export async function getActiveBearerToken(): Promise<string | null> {
-  if (memorySessionToken) {
-    return memorySessionToken;
-  }
+export function setMemoryCsrfToken(token: string | null) {
+  memoryCsrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  if (memoryCsrfToken) return memoryCsrfToken;
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie.match(/(?:^|;\s*)csports_csrf=([^;]+)/);
+  if (!match) return null;
   try {
-    await auth.authStateReady();
-    const fbUser = auth.currentUser;
-    if (fbUser) {
-      return await fbUser.getIdToken();
-    }
+    return decodeURIComponent(match[1]);
   } catch {
-    // Ignore Firebase auth readiness error so public endpoints still function
+    return match[1];
   }
-  return null;
+}
+
+export async function getActiveBearerToken(): Promise<string | null> {
+  return memorySessionToken;
 }
 
 export async function apiFetch<T = unknown>(
   url: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const token = await getActiveBearerToken();
   const headers = new Headers(init.headers);
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  const method = (init.method || 'GET').toUpperCase();
+
+  if (memorySessionToken) {
+    headers.set('Authorization', `Bearer ${memorySessionToken}`);
   }
   if (!headers.has('Accept')) {
     headers.set('Accept', 'application/json');
@@ -42,8 +46,19 @@ export async function apiFetch<T = unknown>(
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    const csrf = getCsrfToken();
+    if (csrf && !headers.has('X-CSRF-Token')) {
+      headers.set('X-CSRF-Token', csrf);
+    }
+  }
 
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(url, {
+    ...init,
+    credentials: init.credentials || 'include',
+    headers,
+  });
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
 
   if (!res.ok) {

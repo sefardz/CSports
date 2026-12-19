@@ -11,12 +11,33 @@ const password = process.env['SQL_ADMIN_PASSWORD'] || process.env['SQL_PASSWORD'
 const rawPort = Number(process.env['SQL_PORT'] || 5432);
 const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 5432;
 const sslMode = (process.env['DATABASE_SSL'] || '').trim().toLowerCase();
-const ssl: boolean | 'require' | { rejectUnauthorized: boolean } =
-  sslMode === 'no-verify'
-    ? { rejectUnauthorized: false }
-    : sslMode === 'true' || sslMode === 'require'
-      ? 'require'
-      : false;
+const isSupabase =
+  databaseUrl.includes('supabase.co') ||
+  databaseUrl.includes('supabase.com') ||
+  (sqlHost || '').includes('supabase');
+const rawCa = (process.env['DATABASE_SSL_CA'] || '').trim();
+let ca = '';
+if (rawCa) {
+  if (rawCa.includes('-----BEGIN')) {
+    ca = rawCa.includes('\\n') ? rawCa.replace(/\\n/g, '\n') : rawCa;
+  } else {
+    try {
+      const decoded = Buffer.from(rawCa, 'base64').toString('utf8').trim();
+      ca = decoded.includes('-----BEGIN') ? decoded : rawCa.replace(/\\n/g, '\n');
+    } catch {
+      ca = rawCa.replace(/\\n/g, '\n');
+    }
+  }
+}
+
+const ssl: boolean | 'require' | { rejectUnauthorized: boolean; ca?: string } =
+  sslMode === 'false' || sslMode === 'disable' || sslMode === '0' || (sqlHost || '').startsWith('/')
+    ? false
+    : ca
+      ? { ca, rejectUnauthorized: process.env['DATABASE_SSL_REJECT_UNAUTHORIZED'] !== 'false' }
+      : sslMode === 'no-verify' || isSupabase || sslMode === 'true' || sslMode === 'require'
+        ? { rejectUnauthorized: process.env['DATABASE_SSL_REJECT_UNAUTHORIZED'] === 'true' }
+        : false;
 
 if (!databaseUrl) {
   if (!sqlHost) throw new Error('Set DATABASE_URL or SQL_HOST in environment variables.');
@@ -27,6 +48,18 @@ if (!databaseUrl) {
   }
 }
 
+function stripSslParams(raw: string): string {
+  try {
+    const u = new URL(raw);
+    for (const k of ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert']) {
+      u.searchParams.delete(k);
+    }
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
 export default defineConfig({
   schema: './src/db/schema.ts',
   out: './drizzle',
@@ -34,7 +67,8 @@ export default defineConfig({
   schemaFilter: ['public'],
   dbCredentials: databaseUrl
     ? {
-        url: databaseUrl,
+        url: stripSslParams(databaseUrl),
+        ssl,
       }
     : {
         host: sqlHost!,

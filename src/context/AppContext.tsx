@@ -1,7 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { apiFetch, getMemorySessionToken, setMemorySessionToken } from '../lib/api.ts';
-import { auth, firebaseLogOut } from '../lib/firebase.ts';
+import {
+  apiFetch,
+  getMemorySessionToken,
+  setMemoryCsrfToken,
+  setMemorySessionToken,
+} from '../lib/api.ts';
 import { type Lang, translations } from '../i18n/translations.ts';
 
 export type Theme = 'dark' | 'light';
@@ -88,6 +91,8 @@ interface AppContextValue {
   t: (typeof translations)['ar'] | (typeof translations)['en'];
   user: UserProfile | null;
   hasAdmin: boolean;
+  installed: boolean;
+  installLoading: boolean;
   authLoading: boolean;
   favoritesSet: Set<number>;
   categories: CategoryItem[];
@@ -95,7 +100,9 @@ interface AppContextValue {
   lastWsEvent: { type: string; data: Record<string, unknown> } | null;
   setLang: (next: Lang) => void;
   setTheme: (next: Theme) => void;
+  setInstalled: (next: boolean) => void;
   refreshMe: () => Promise<void>;
+  refreshCategories: () => Promise<void>;
   logout: () => Promise<void>;
   toggleFavorite: (channelId: number) => Promise<void>;
   setUser: React.Dispatch<React.SetStateAction<UserProfile | null>>;
@@ -114,6 +121,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [hasAdmin, setHasAdmin] = useState(true);
+  const [installed, setInstalled] = useState(true);
+  const [installLoading, setInstallLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(true);
   const [favoritesSet, setFavoritesSet] = useState<Set<number>>(new Set());
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -146,11 +155,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshCategories = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ categories?: CategoryItem[] }>('/api/categories');
+      setCategories(Array.isArray(res?.categories) ? res.categories : []);
+    } catch {
+      setCategories([]);
+    }
+  }, []);
+
   const refreshMe = useCallback(async () => {
     try {
-      const data = await apiFetch<{ user: UserProfile | null; hasAdmin: boolean }>('/api/auth/me');
-      setUser(data?.user ?? null);
+      const data = await apiFetch<{
+        installed?: boolean;
+        user: UserProfile | null;
+        hasAdmin: boolean;
+        csrfToken?: string;
+      }>('/api/auth/me');
+
+      if (data?.csrfToken) {
+        setMemoryCsrfToken(data.csrfToken);
+      }
+      const isInstalled = data?.installed !== false;
+      setInstalled(isInstalled);
       setHasAdmin(data?.hasAdmin !== false);
+
+      if (!isInstalled) {
+        setUser(null);
+        setFavoritesSet(new Set());
+        return;
+      }
+
+      setUser(data?.user ?? null);
       if (data?.user) {
         if (data.user.preferredLang === 'ar' || data.user.preferredLang === 'en') {
           setLangState(data.user.preferredLang);
@@ -165,33 +201,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setUser(null);
     } finally {
+      setInstallLoading(false);
       setAuthLoading(false);
     }
   }, [loadFavorites]);
 
   useEffect(() => {
-    let active = true;
-    apiFetch<{ categories?: CategoryItem[] }>('/api/categories')
-      .then((res) => {
-        if (!active) return;
-        setCategories(Array.isArray(res?.categories) ? res.categories : []);
-      })
-      .catch(() => {
-        if (active) setCategories([]);
-      });
-
-    const unsub = onAuthStateChanged(auth, () => {
-      refreshMe();
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
+    refreshMe();
   }, [refreshMe]);
 
-  // WebSocket live connection with controlled exponential backoff and clean teardown
   useEffect(() => {
-    if (typeof WebSocket === 'undefined') return;
+    if (!installLoading && installed) {
+      refreshCategories();
+    }
+  }, [installLoading, installed, refreshCategories]);
+
+  // WebSocket live connection (enabled once installation is complete)
+  useEffect(() => {
+    if (typeof WebSocket === 'undefined' || installLoading || !installed) return;
 
     const MAX_RETRIES = 5;
     let ws: WebSocket | null = null;
@@ -333,7 +360,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cleanupSocket();
       setWsConnected(false);
     };
-  }, []);
+  }, [installLoading, installed]);
 
   const setLang = (next: Lang) => {
     setLangState(next);
@@ -368,9 +395,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (getMemorySessionToken()) {
       setMemorySessionToken(null);
     }
-    if (auth.currentUser) {
-      await firebaseLogOut();
-    }
     setUser(null);
     setFavoritesSet(new Set());
   };
@@ -400,6 +424,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         t: translations[lang],
         user,
         hasAdmin,
+        installed,
+        installLoading,
         authLoading,
         favoritesSet,
         categories,
@@ -407,7 +433,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastWsEvent,
         setLang,
         setTheme,
+        setInstalled,
         refreshMe,
+        refreshCategories,
         logout,
         toggleFavorite,
         setUser,
