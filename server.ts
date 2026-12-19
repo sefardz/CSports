@@ -255,6 +255,10 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
       : path.resolve(import.meta.dirname, 'dist');
     if (fs.existsSync(path.join(distDir, 'index.html'))) {
       app.use(express.static(distDir, { maxAge: '1d', index: false }));
+      app.get(['/install', '/install/*'], (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });

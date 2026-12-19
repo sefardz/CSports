@@ -76,6 +76,7 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
   const [error, setError] = useState('');
   const [requiresToken, setRequiresToken] = useState(false);
   const [installToken, setInstallToken] = useState('');
+  const [backendUnreachable, setBackendUnreachable] = useState(false);
 
   // Step 2: Requirements
   const [reqChecks, setReqChecks] = useState<CheckRow[]>([]);
@@ -135,7 +136,8 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
       cookieSecure?: 'auto' | 'true' | 'false';
     }>('/api/install/status')
       .then((res) => {
-        if (res.installed || res.locked) {
+        setBackendUnreachable(false);
+        if (res.installed === true && res.locked === true) {
           onComplete();
           return;
         }
@@ -146,7 +148,9 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
         }
         if (res.cookieSecure) setCookieSecure(res.cookieSecure);
       })
-      .catch(() => {});
+      .catch(() => {
+        setBackendUnreachable(true);
+      });
   }, [onComplete]);
 
   const loadRequirements = useCallback(async () => {
@@ -448,6 +452,24 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                   placeholder={isAr ? 'أدخل قيمة INSTALL_TOKEN' : 'Enter configured INSTALL_TOKEN'}
                   className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 />
+              </div>
+            )}
+
+            {backendUnreachable && (
+              <div className="p-4 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    {isAr
+                      ? 'خادم API الخلفي غير متاح حالياً'
+                      : 'Backend API server is not reachable'}
+                  </div>
+                  <p className="leading-relaxed">
+                    {isAr
+                      ? 'المسار /api/install/status لم يرجع استجابة JSON. يحدث هذا عادةً عند تشغيل الموقع كملفات ثابتة فقط بدلاً من تشغيل خادم Node.js الكامل (npm run start ← node dist/server.js) مع توجيه /api/* و /ws إليه.'
+                      : 'The endpoint /api/install/status did not return JSON. This usually happens when Cloudzyro serves only the static frontend build instead of running the Node.js full-stack server (npm run start -> node dist/server.js) with /api/* and /ws proxied to it.'}
+                  </p>
+                </div>
               </div>
             )}
 

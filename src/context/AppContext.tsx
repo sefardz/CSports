@@ -85,6 +85,8 @@ export interface ContentItem {
   publishedAt: string;
 }
 
+export type InstallState = 'loading' | 'installed' | 'uninstalled' | 'unknown';
+
 interface AppContextValue {
   lang: Lang;
   theme: Theme;
@@ -92,6 +94,7 @@ interface AppContextValue {
   user: UserProfile | null;
   hasAdmin: boolean;
   installed: boolean;
+  installState: InstallState;
   installLoading: boolean;
   authLoading: boolean;
   favoritesSet: Set<number>;
@@ -121,9 +124,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
   const [user, setUser] = useState<UserProfile | null>(null);
   const [hasAdmin, setHasAdmin] = useState(true);
-  const [installed, setInstalled] = useState(true);
+  const [installed, setInstalledState] = useState(false);
+  const [installState, setInstallState] = useState<InstallState>('loading');
   const [installLoading, setInstallLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(true);
+
+  const setInstalled = useCallback((next: boolean) => {
+    setInstalledState(next);
+    setInstallState(next ? 'installed' : 'uninstalled');
+    setInstallLoading(false);
+  }, []);
   const [favoritesSet, setFavoritesSet] = useState<Set<number>>(new Set());
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
@@ -176,8 +186,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (data?.csrfToken) {
         setMemoryCsrfToken(data.csrfToken);
       }
-      const isInstalled = data?.installed !== false;
-      setInstalled(isInstalled);
+      const isInstalled = data?.installed === true;
+      setInstalledState(isInstalled);
+      setInstallState(isInstalled ? 'installed' : 'uninstalled');
       setHasAdmin(data?.hasAdmin !== false);
 
       if (!isInstalled) {
@@ -200,6 +211,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {
       setUser(null);
+      setFavoritesSet(new Set());
+      try {
+        const status = await apiFetch<{ installed?: boolean; locked?: boolean }>('/api/install/status');
+        if (status?.installed === true && status?.locked === true) {
+          setInstalledState(true);
+          setInstallState('installed');
+        } else {
+          setInstalledState(false);
+          setInstallState('uninstalled');
+        }
+      } catch {
+        setInstalledState(false);
+        setInstallState('unknown');
+      }
     } finally {
       setInstallLoading(false);
       setAuthLoading(false);
@@ -425,6 +450,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user,
         hasAdmin,
         installed,
+        installState,
         installLoading,
         authLoading,
         favoritesSet,

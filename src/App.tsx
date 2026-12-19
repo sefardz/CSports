@@ -40,7 +40,7 @@ function RouteLoadingFallback() {
 }
 
 function CsportsShell() {
-  const { installed, installLoading, setInstalled, refreshMe } = useApp();
+  const { installState, installLoading, setInstalled, refreshMe } = useApp();
   const [route, setRoute] = useState<string>(() => window.location.hash || '#/');
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -63,21 +63,23 @@ function CsportsShell() {
     };
   }, []);
 
-  const isInstallUrl = pathname === '/install' || pathname.startsWith('/install/') || route.startsWith('#/install');
+  const isInstallUrl =
+    pathname === '/install' || pathname.startsWith('/install/') || route.startsWith('#/install');
 
-  // Enforce automatic routing between /install and normal platform based on lock status
+  // Enforce automatic routing between /install and normal platform based on verified lock status.
+  // Never redirect /install -> / unless the backend explicitly confirms installation is complete & locked.
   useEffect(() => {
     if (installLoading) return;
-    if (!installed && !isInstallUrl) {
+    if (installState === 'uninstalled' && !isInstallUrl) {
       window.history.replaceState({}, '', '/install');
       setPathname('/install');
       setRoute('');
-    } else if (installed && isInstallUrl) {
+    } else if (installState === 'installed' && isInstallUrl) {
       window.history.replaceState({}, '', '/');
       setPathname('/');
       setRoute('#/');
     }
-  }, [installed, installLoading, isInstallUrl]);
+  }, [installState, installLoading, isInstallUrl]);
 
   if (installLoading) {
     return (
@@ -87,7 +89,9 @@ function CsportsShell() {
     );
   }
 
-  if (!installed) {
+  // Always show the 8-step installation wizard on /install (unless explicitly confirmed installed & locked),
+  // and force all routes to the wizard when backend explicitly reports uninstalled.
+  if (installState === 'uninstalled' || (isInstallUrl && installState !== 'installed')) {
     return (
       <ErrorBoundary>
         <Suspense fallback={<RouteLoadingFallback />}>
