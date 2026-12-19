@@ -9,6 +9,7 @@ import { WebSocketServer } from 'ws';
 import { db, pool } from './src/db/index.ts';
 import { channels } from './src/db/schema.ts';
 import { appCache } from './src/lib/cache.ts';
+import { getServerConfig, logStartupConfigReport } from './src/lib/env.ts';
 import { getRuntimeSettings, isAppInstalledFast } from './src/lib/install-state.ts';
 import {
   getWsClientCount,
@@ -19,21 +20,18 @@ import {
 import { apiRouter } from './src/routes/index.ts';
 
 async function bootstrapServer() {
+  const config = getServerConfig();
   const app = express();
   const server = http.createServer(app);
-  const isProd = process.env['NODE_ENV'] === 'production';
+  const isProd = config.isProd;
 
   // Required behind Cloud Run / Nginx / Cloudflare reverse proxies
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   const allowedOrigins = new Set<string>([
-    'https://csports.cloudzyro.app',
-    ...(process.env['APP_URL'] ? [process.env['APP_URL'].replace(/\/+$/, '')] : []),
-    ...(process.env['CORS_ALLOWED_ORIGINS'] || '')
-      .split(',')
-      .map((s) => s.trim().replace(/\/+$/, ''))
-      .filter(Boolean),
+    ...(config.appUrl ? [config.appUrl] : []),
+    ...config.corsAllowedOrigins,
     ...(!isProd ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : []),
   ]);
 
@@ -269,10 +267,9 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
     }
   }
 
-  const rawPort = Number(process.env['PORT']);
-  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
-  server.listen(port, '0.0.0.0', () => {
-    console.log(`CSPORTS server listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`);
+  server.listen(config.port, config.host, () => {
+    console.log(`CSPORTS server listening on http://${config.host}:${config.port} (${config.nodeEnv})`);
+    logStartupConfigReport(config);
     void isAppInstalledFast()
       .then((installed) => {
         if (!installed) {
@@ -307,6 +304,9 @@ ${urls.map((u) => `  <url><loc>${base}${u}</loc><changefreq>daily</changefreq></
 
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection:', reason instanceof Error ? reason.message : 'unknown');
+  });
 }
 
 bootstrapServer().catch((err) => {

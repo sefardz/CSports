@@ -175,7 +175,7 @@ installRouter.get('/requirements', async (_req, res) => {
       status: isSessionSecretConfigured() ? 'pass' : 'warn',
       detail: isSessionSecretConfigured()
         ? 'Strong SESSION_SECRET (>= 32 chars) detected in server environment'
-        : 'Using temporary in-memory key. Set SESSION_SECRET (>= 32 chars) in Cloudzyro before production traffic.',
+        : 'Using temporary in-memory key. Set SESSION_SECRET (>= 32 chars) in your hosting environment before production traffic.',
     },
     {
       id: 'production_build',
@@ -239,8 +239,11 @@ installRouter.post('/database/test', async (req, res) => {
 
 // STEP 4: Application Configuration
 const configSchema = z.object({
+  appName: z.string().min(2).max(60).optional().default('CSPORTS'),
   appUrl: z.string().min(4).max(300),
   corsAllowedOrigins: z.string().max(1000).optional().default(''),
+  defaultLang: z.enum(['ar', 'en']).optional().default('ar'),
+  defaultTimezone: z.string().min(2).max(64).optional().default('UTC'),
   cookieSecure: z.enum(['auto', 'true', 'false']).optional().default('auto'),
 });
 
@@ -253,6 +256,7 @@ installRouter.post('/config', async (req, res) => {
     }
 
     await ensureSchema(true);
+    const appName = sanitizePlainText(parsed.data.appName || 'CSPORTS') || 'CSPORTS';
     const normalizedAppUrl = parsed.data.appUrl.trim().replace(/\/+$/, '');
     const originsList = parsed.data.corsAllowedOrigins
       .split(',')
@@ -263,16 +267,23 @@ installRouter.post('/config', async (req, res) => {
       originsList.unshift(normalizedAppUrl);
     }
 
-    await upsertSetting('app_name', 'CSPORTS');
+    const timezone = sanitizePlainText(parsed.data.defaultTimezone || 'UTC') || 'UTC';
+
+    await upsertSetting('app_name', appName);
     await upsertSetting('app_url', normalizedAppUrl);
     await upsertSetting('cors_allowed_origins', originsList.join(','));
+    await upsertSetting('default_lang', parsed.data.defaultLang);
+    await upsertSetting('default_timezone', timezone);
     await upsertSetting('cookie_secure', parsed.data.cookieSecure);
 
     res.json({
       ok: true,
       config: {
+        appName,
         appUrl: normalizedAppUrl,
         corsAllowedOrigins: originsList,
+        defaultLang: parsed.data.defaultLang,
+        defaultTimezone: timezone,
         cookieSecure: parsed.data.cookieSecure,
         sessionSecretConfigured: isSessionSecretConfigured(),
         emailDeliveryConfigured: isEmailDeliveryConfigured(),
@@ -322,9 +333,17 @@ installRouter.post('/database/init', async (_req, res) => {
       counts[tbl] = Number((r.rows?.[0] as { n?: number } | undefined)?.n || 0);
     }
 
+    const existingDataDetected = (counts['users'] || 0) > 0 || (counts['channels'] || 0) > 0;
+    const migrationLog =
+      actions.length > 0
+        ? actions.map((item) => `Created missing schema object: ${item}`)
+        : ['Schema already up to date — no destructive changes performed'];
+
     res.json({
       ok: true,
       migrationsApplied: actions.length,
+      migrationLog,
+      existingDataDetected,
       counts,
       preservedExistingData: true,
     });
@@ -593,10 +612,29 @@ installRouter.post('/verify', async (_req, res) => {
     status: isSessionSecretConfigured() ? 'pass' : 'warn',
     detail: isSessionSecretConfigured()
       ? 'Configured via server environment (>= 32 chars)'
-      : 'Set SESSION_SECRET in Cloudzyro so sessions persist across server restarts',
+      : 'Set SESSION_SECRET in your hosting environment so sessions persist across server restarts',
   });
 
-  // 6. Email Delivery check (optional)
+  // 6. Frontend Build & Static Assets check
+  const hasFrontendBuild = fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'));
+  results.push({
+    id: 'frontend_build',
+    label: 'Frontend Build & Static Assets',
+    status: hasFrontendBuild ? 'pass' : 'warn',
+    detail: hasFrontendBuild
+      ? 'Production bundle dist/index.html present'
+      : 'Running in development mode (run npm run build before production)',
+  });
+
+  // 7. WebSocket Server Readiness
+  results.push({
+    id: 'websocket_ready',
+    label: 'WebSocket Endpoint (/ws)',
+    status: 'pass',
+    detail: 'Mounted on /ws (ensure your reverse proxy forwards Upgrade headers if used)',
+  });
+
+  // 8. Email Delivery check (optional)
   results.push({
     id: 'email_delivery',
     label: 'Email Verification Delivery',

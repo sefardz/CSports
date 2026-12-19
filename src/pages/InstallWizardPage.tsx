@@ -88,14 +88,15 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
   const [dbTestResult, setDbTestResult] = useState<DbTestResult | null>(null);
 
   // Step 4: App Config
+  const [appName, setAppName] = useState('CSPORTS');
   const [appUrl, setAppUrl] = useState(() =>
-    typeof window !== 'undefined' ? window.location.origin : 'https://csports.cloudzyro.app',
+    typeof window !== 'undefined' ? window.location.origin : '',
   );
   const [corsOrigins, setCorsOrigins] = useState(() =>
-    typeof window !== 'undefined'
-      ? `${window.location.origin},https://csports.cloudzyro.app`
-      : 'https://csports.cloudzyro.app',
+    typeof window !== 'undefined' ? window.location.origin : '',
   );
+  const [defaultLang, setDefaultLang] = useState<'ar' | 'en'>('ar');
+  const [defaultTimezone, setDefaultTimezone] = useState('UTC');
   const [cookieSecure, setCookieSecure] = useState<'auto' | 'true' | 'false'>('auto');
   const [configSaved, setConfigSaved] = useState(false);
   const [sessionSecretOk, setSessionSecretOk] = useState<boolean | null>(null);
@@ -103,6 +104,8 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
   // Step 5: DB Init
   const [initResult, setInitResult] = useState<{
     migrationsApplied: number;
+    migrationLog?: string[];
+    existingDataDetected?: boolean;
     counts: Record<string, number>;
   } | null>(null);
 
@@ -239,8 +242,11 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
+          appName: appName.trim() || 'CSPORTS',
           appUrl: appUrl.trim(),
           corsAllowedOrigins: corsOrigins.trim(),
+          defaultLang,
+          defaultTimezone: defaultTimezone.trim() || 'UTC',
           cookieSecure,
         }),
       });
@@ -260,6 +266,8 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
       const res = await apiFetch<{
         ok: boolean;
         migrationsApplied: number;
+        migrationLog?: string[];
+        existingDataDetected?: boolean;
         counts: Record<string, number>;
       }>('/api/install/database/init', {
         method: 'POST',
@@ -467,7 +475,7 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                   <p className="leading-relaxed">
                     {isAr
                       ? 'المسار /api/install/status لم يرجع استجابة JSON. يحدث هذا عادةً عند تشغيل الموقع كملفات ثابتة فقط بدلاً من تشغيل خادم Node.js الكامل (npm run start ← node dist/server.js) مع توجيه /api/* و /ws إليه.'
-                      : 'The endpoint /api/install/status did not return JSON. This usually happens when Cloudzyro serves only the static frontend build instead of running the Node.js full-stack server (npm run start -> node dist/server.js) with /api/* and /ws proxied to it.'}
+                      : 'The endpoint /api/install/status did not return JSON. This usually happens when your host serves only the static frontend build instead of running the Node.js full-stack server (npm run start -> node dist/server.js) with /api/* and /ws routed to it.'}
                   </p>
                 </div>
               </div>
@@ -487,6 +495,9 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                   <h1 className="font-display text-3xl sm:text-4xl font-bold text-slate-900 dark:text-white">
                     {isAr ? 'مرحباً بك في معالج تثبيت CSPORTS' : 'Welcome to CSPORTS Setup'}
                   </h1>
+                  <p className="text-xs font-mono-num text-emerald-600 dark:text-emerald-400">
+                    {isAr ? 'الإصدار 1.0.0 · متوافق مع أي استضافة Node.js' : 'Version 1.0.0 · Universal Node.js Edition'}
+                  </p>
                   <p className="text-sm text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
                     {isAr
                       ? 'سيساعدك هذا المعالج على التحقق من بيئة الخادم، واختبار اتصال Supabase PostgreSQL، وتهيئة الجداول بأمان دون حذف أي بيانات قائمة، وتأمين حساب المدير، وإغلاق المثبّت نهائياً.'
@@ -512,10 +523,10 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                     },
                     {
                       icon: Server,
-                      title: isAr ? 'متوافق مع Cloudzyro و Node 24' : 'Cloudzyro Ready',
+                      title: isAr ? 'متوافق مع Node.js 24' : 'Universal Node.js Hosting',
                       desc: isAr
-                        ? 'تُثبَّت الحزم وتُبنى الملفات عبر Cloudzyro؛ يضبط هذا المعالج إعدادات التطبيق فقط.'
-                        : 'Dependencies and builds are handled by Cloudzyro; this wizard configures the app.',
+                        ? 'يعمل على أي استضافة تدعم Node.js الدائم (VPS، PaaS، أو Docker) باستخدام npm ci و npm run build و npm run start.'
+                        : 'Runs on any persistent Node.js host (VPS, PaaS, or Docker) via npm ci, npm run build, and npm run start.',
                     },
                     {
                       icon: Lock,
@@ -626,8 +637,8 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                   <div>
                     <label className="text-xs font-semibold block mb-1.5">
                       {isAr
-                        ? 'اختبار رابط DATABASE_URL مخصص (اختياري — يُفضّل ضبطه في متغيرات Cloudzyro)'
-                        : 'Optional DATABASE_URL to test (persist in Cloudzyro Environment Variables)'}
+                        ? 'اختبار رابط DATABASE_URL مخصص (اختياري — يُفضّل ضبطه في متغيرات البيئة بالخادم)'
+                        : 'Optional DATABASE_URL to test (persist in your hosting Environment Variables)'}
                     </label>
                     <input
                       type="password"
@@ -720,20 +731,78 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                 </div>
 
                 <div className="space-y-4">
-                  <div>
-                    <label className="text-xs font-semibold block mb-1.5">
-                      {isAr ? 'رابط التطبيق (APP_URL)' : 'Application URL (APP_URL)'}
-                    </label>
-                    <input
-                      type="url"
-                      required
-                      value={appUrl}
-                      onChange={(e) => {
-                        setAppUrl(e.target.value);
-                        setConfigSaved(false);
-                      }}
-                      className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-semibold block mb-1.5">
+                        {isAr ? 'اسم التطبيق' : 'Application Name'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={60}
+                        value={appName}
+                        onChange={(e) => {
+                          setAppName(e.target.value);
+                          setConfigSaved(false);
+                        }}
+                        className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold block mb-1.5">
+                        {isAr ? 'اللغة الافتراضية' : 'Default Language'}
+                      </label>
+                      <select
+                        value={defaultLang}
+                        onChange={(e) => {
+                          setDefaultLang(e.target.value as 'ar' | 'en');
+                          setConfigSaved(false);
+                        }}
+                        className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+                      >
+                        <option value="ar">العربية (RTL)</option>
+                        <option value="en">English (LTR)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-semibold block mb-1.5">
+                        {isAr ? 'رابط التطبيق (APP_URL)' : 'Application URL (APP_URL)'}
+                      </label>
+                      <input
+                        type="url"
+                        required
+                        value={appUrl}
+                        onChange={(e) => {
+                          setAppUrl(e.target.value);
+                          setConfigSaved(false);
+                        }}
+                        placeholder="https://sports.example.com"
+                        className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold block mb-1.5">
+                        {isAr ? 'المنطقة الزمنية الافتراضية' : 'Default Timezone'}
+                      </label>
+                      <select
+                        value={defaultTimezone}
+                        onChange={(e) => {
+                          setDefaultTimezone(e.target.value);
+                          setConfigSaved(false);
+                        }}
+                        className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+                      >
+                        <option value="UTC">UTC</option>
+                        <option value="Asia/Riyadh">Asia/Riyadh (UTC+3)</option>
+                        <option value="Asia/Dubai">Asia/Dubai (UTC+4)</option>
+                        <option value="Africa/Cairo">Africa/Cairo (UTC+2)</option>
+                        <option value="Asia/Amman">Asia/Amman (UTC+3)</option>
+                        <option value="Europe/London">Europe/London</option>
+                      </select>
+                    </div>
                   </div>
                   <div>
                     <label className="text-xs font-semibold block mb-1.5">
@@ -746,7 +815,7 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                         setCorsOrigins(e.target.value);
                         setConfigSaved(false);
                       }}
-                      placeholder="https://csports.cloudzyro.app"
+                      placeholder="https://sports.example.com"
                       className="w-full min-h-[42px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-mono-num"
                     />
                   </div>
@@ -775,8 +844,8 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                       </div>
                       <p>
                         {isAr
-                          ? 'لم يتم ضبط SESSION_SECRET طويل في البيئة بعد. يُنصح بإضافة قيمة عشوائية (openssl rand -hex 32) في لوحة Cloudzyro.'
-                          : 'Set SESSION_SECRET in Cloudzyro (generate with: openssl rand -hex 32) so sessions remain valid across server restarts.'}
+                          ? 'لم يتم ضبط SESSION_SECRET طويل في البيئة بعد. يُنصح بإضافة قيمة عشوائية (openssl rand -hex 32) في متغيرات البيئة بالخادم.'
+                          : 'Set SESSION_SECRET in your hosting environment (generate with: openssl rand -hex 32) so sessions remain valid across server restarts.'}
                       </p>
                     </div>
                   )}
@@ -811,6 +880,15 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                     {isAr
                       ? 'ينشئ الجداول والأعمدة والفهارس الناقصة فقط مع الحفاظ التام على جميع البيانات القائمة.'
                       : 'Runs repeatable, non-destructive migrations to create any missing tables, columns, or indexes while preserving all existing records.'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B111E] text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    {isAr
+                      ? 'توصية قبل الترقية: يُفضّل أخذ نسخة احتياطية من قاعدة بيانات Supabase قبل تشغيل الترحيلات، مع العلم أن هذا الإجراء آمن وغير هدّام ولا يحذف أي جداول أو سجلات.'
+                      : 'Backup recommendation: take a snapshot/backup of your Supabase PostgreSQL database before running migrations on production. This step is strictly non-destructive and idempotent.'}
                   </p>
                 </div>
 
@@ -850,6 +928,18 @@ export function InstallWizardPage({ onComplete }: { onComplete: () => void }) {
                         </div>
                       ))}
                     </div>
+                    {Array.isArray(initResult.migrationLog) && initResult.migrationLog.length > 0 && (
+                      <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3 bg-slate-50 dark:bg-[#0B111E] space-y-1">
+                        <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                          {isAr ? 'سجل الترحيل' : 'Migration Log'}
+                        </div>
+                        {initResult.migrationLog.map((line, idx) => (
+                          <div key={idx} className="text-xs font-mono-num text-slate-700 dark:text-slate-300">
+                            · {line}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

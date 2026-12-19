@@ -117,7 +117,6 @@ async function resolveSessionUser(
   if (method === 'cookie' && MUTATING_METHODS.has(req.method.toUpperCase())) {
     const runtime = await getRuntimeSettings();
     const allowedOrigins = new Set<string>([
-      'https://csports.cloudzyro.app',
       ...(process.env['APP_URL'] ? [process.env['APP_URL'].replace(/\/+$/, '')] : []),
       ...(runtime.appUrl ? [runtime.appUrl.replace(/\/+$/, '')] : []),
       ...(process.env['CORS_ALLOWED_ORIGINS'] || '')
